@@ -325,6 +325,6 @@ The regression test system has found and verified fixes for:
 
 ## See Also
 
-- `FEATURES-TODO.md` — remaining parity gaps and open performance items
-  (completed items were pruned; git history has the full record)
+- GitHub issues — remaining parity gaps and open performance items
+  (FEATURES-TODO.md was retired; git history has the full record)
 - `docs/` — design documents
