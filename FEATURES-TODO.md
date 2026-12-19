@@ -48,7 +48,10 @@ Context: the §19 sweep is implemented and benchmarked (results in
       PNG). Note: savefig already defaults to zlib level 3 and
       `Renderer::savefigAsync` overlaps encode with the next render —
       remaining upside is single-figure latency only.
-- [ ] **GPU contour tessellation** — compute-shader marching-squares band
-      extraction + triangle emit (mirror `PcolormeshPlot::gpuTessellate`).
-      `contourf_400` is the one remaining native loss vs Agg (~0.75×);
+- [ ] **GPU contourf band tessellation** — `contour` lines already run
+      the op-50 marching-squares + stroking pipeline on-device
+      (`ContourPlot::gpuTess_`); `ContourfPlot` still fills bands on
+      the CPU (`marchingSquaresFilled`). Mirror the line path for the
+      filled variant (band polygons → `DrawTrisData` or mask+composite).
+      `contourf_400` remains the one native loss vs Agg (~0.42–0.65×);
       row-parallel CPU tessellation already exists.
