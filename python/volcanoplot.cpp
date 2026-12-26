@@ -8101,7 +8101,7 @@ inline void defAxesImageAPI(const py::object& cls) {
     auto img = [](PyImage& t) -> plot::HeatmapPlot* {
         return dynamic_cast<plot::HeatmapPlot*>(t.img);
     };
-    def("get_shape", [img](PyImage& t) {
+    def("get_shape", [img](PyImage& t) -> py::object {
         if (auto* h = img(t)) {
             const auto [w, hh] = h->dims();
             return py::make_tuple(hh, w);
@@ -9816,7 +9816,7 @@ PYBIND11_MODULE(volcanoplot, m) {
                      // Autoscale from the artist's array.
                      auto arr = p->array();
                      if (nrm) nrm->autoscale(arr);
-                     auto map1 = [&](float v) {
+                     auto map1 = [&](float v) -> py::object {
                          auto c = cm->sample(
                              norm && nrm ? (*nrm)(v) : v);
                          if (!alpha.is_none()) c.a = alpha.cast<float>();
@@ -15196,7 +15196,7 @@ del _vp_cb_types
                  [rgbaTuple](const PyColormap& c, const py::object& x,
                              const py::object& alpha,
                              bool bytes) -> py::object {
-                     auto map1 = [&](float t) {
+                     auto map1 = [&](float t) -> py::object {
                          auto col = c.cm->sample(t);
                          if (!alpha.is_none()) col.a = alpha.cast<float>();
                          if (bytes) {
@@ -15545,7 +15545,7 @@ class LinearSegmentedColormap:
                     const py::object& alpha, bool bytes,
                     bool norm) -> py::object {
                      sm.norm->autoscale(sm.arr);
-                     auto map1 = [&](float v) {
+                     auto map1 = [&](float v) -> py::object {
                          auto c = sm.cm->sample(norm ? (*sm.norm)(v) : v);
                          if (!alpha.is_none()) c.a = alpha.cast<float>();
                          if (bytes) {
@@ -17288,17 +17288,16 @@ del _vp_tb_types
                                    : 1.0f) *
                               0.5f;
                  bool horiz = e.plot->orientation == "horizontal";
-                 for (float p : e.plot->positions(e.row))
-                     out.append(horiz ? py::make_tuple(
-                                            py::make_tuple(p,
-                                                           off - half),
-                                            py::make_tuple(p,
-                                                           off + half))
-                                      : py::make_tuple(
-                                            py::make_tuple(off - half,
-                                                           p),
-                                            py::make_tuple(off + half,
-                                                           p)));
+                 for (float p : e.plot->positions(e.row)) {
+                     if (horiz)
+                         out.append(py::make_tuple(
+                             py::make_tuple(p, off - half),
+                             py::make_tuple(p, off + half)));
+                     else
+                         out.append(py::make_tuple(
+                             py::make_tuple(off - half, p),
+                             py::make_tuple(off + half, p)));
+                 }
                  return out;
              })
         .def("remove", [](PyEventCollection& e) {
@@ -17450,7 +17449,7 @@ del _vp_tb_types
              },
              py::arg("position"))
         .def("get_position",
-             [](const PySpine& s) {
+             [](const PySpine& s) -> py::object {
                  const auto* spp = s.cspec();
                  if (!spp) return py::make_tuple("outward", 0.0f);
                  const auto& sp = *spp;
@@ -17475,7 +17474,7 @@ del _vp_tb_types
              },
              py::arg("low"), py::arg("high"))
         .def("get_bounds",
-             [](const PySpine& s) {
+             [](const PySpine& s) -> py::object {
                  const auto* spp = s.cspec();
                  if (!spp) return py::make_tuple(py::none(), py::none());
                  const auto& sp = *spp;
@@ -18954,7 +18953,7 @@ del _vp_sp_abc
         .def_property_readonly("figure",
              [](const PyImage& i) { return i.owner; })
         .def("get_size",
-             [](const PyImage& i) {
+             [](const PyImage& i) -> py::object {
                  // mpl AxesImage.get_size() → (rows, cols).
                  if (auto* h =
                          dynamic_cast<plot::HeatmapPlot*>(i.img)) {
@@ -18964,7 +18963,7 @@ del _vp_sp_abc
                  return py::make_tuple(0, 0);
              })
         .def("get_extent",
-             [](const PyImage& i) {
+             [](const PyImage& i) -> py::object {
                  // mpl: (left, right, bottom, top) — stored verbatim,
                  // so origin='upper' reports the y range reversed.
                  if (auto* h =
@@ -22253,7 +22252,7 @@ del _vp_lg_types
                                })
         .def_property_readonly(
             "extent",
-            [](PyContourSet& cs) {
+            [](PyContourSet& cs) -> py::object {
                 // mpl ContourSet.extent = (xmin, xmax, ymin, ymax) of
                 // the grid.
                 const plot::Grid2D* g = nullptr;
@@ -22652,7 +22651,7 @@ del _vp_ct_types
              py::arg("triangulation"))
         .def("refine_triangulation",
              [](const PyUniformTriRefiner& r, bool return_tri_index,
-                int subdiv) {
+                int subdiv) -> py::object {
                  auto [rt, ancestors] =
                      refineTri(*r.tri, subdiv);
                  auto out = py::make_tuple(rt);
@@ -28470,7 +28469,7 @@ py::class_<PyAxes>(m, "Axes")
              [](uint32_t nrows, uint32_t ncols, const py::object& figsize,
                 float dpi, const py::object& sharex,
                 const py::object& sharey, const py::object& projection,
-                const py::object& subplot_kw) {
+                const py::object& subplot_kw) -> py::object {
                  auto f = std::make_shared<PyFigure>(
                      figsize.is_none() ? 640u
                          : uint32_t(figsize.cast<std::pair<double,double>>().first * dpi + 0.5),
