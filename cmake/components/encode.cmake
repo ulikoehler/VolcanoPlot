@@ -8,15 +8,19 @@ set(VOLCANO_ENCODE_SOURCES
     ${VOLCANO_ROOT}/src/encode/PngEncoder.cpp
     ${VOLCANO_ROOT}/src/encode/WebpEncoder.cpp
     ${VOLCANO_ROOT}/src/encode/ExtraEncoders.cpp
-    ${VOLCANO_ROOT}/src/encode/MovieWriters.cpp
+    ${VOLCANO_ROOT}/src/encode/ExtraEncodersDocument.cpp
+    ${VOLCANO_ROOT}/src/encode/MovieWritersContainer.cpp
+    ${VOLCANO_ROOT}/src/encode/MovieWritersExternal.cpp
 )
 
 if(VOLCANO_GPU_ENCODE)
     list(APPEND VOLCANO_ENCODE_SOURCES
         ${VOLCANO_ROOT}/src/encode/GpuPngEncoder.cpp
-        ${VOLCANO_ROOT}/src/encode/GpuComputeJpegEncoder.cpp
+        ${VOLCANO_ROOT}/src/encode/GpuComputeJpegEncoderEncode.cpp
+        ${VOLCANO_ROOT}/src/encode/GpuComputeJpegEncoderHost.cpp
         ${VOLCANO_ROOT}/src/encode/GpuYuvEncoders.cpp
         ${VOLCANO_ROOT}/src/encode/GpuVariantEncoder.cpp
+        ${VOLCANO_ROOT}/src/encode/GpuVariantEncoderEncode.cpp
     )
 endif()
 

@@ -273,6 +273,10 @@ TEST(TextRegression, MultiLineTextRendersTwoLines) {
     cf.axes->setViewport({0, 1, 0, 1, 0, 1});
     auto* t = cf.axes->text(0.5f, 0.5f, "AAA\nBBB", CoordSystem::Axes);
     t->color = Color::black();
+    // Center the two-line block on the anchor (mpl default 'baseline'
+    // places both lines above the anchor, so a half-split assertion
+    // would not exercise the second line).
+    t->valign = VAlign::Center;
     auto img = cf.render();
     // Count dark pixels in the upper vs lower half of the axes rect —
     // two lines should paint in both regions.

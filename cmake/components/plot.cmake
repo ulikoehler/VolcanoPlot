@@ -3,33 +3,71 @@
 
 set(VOLCANO_PLOT_SOURCES
     ${VOLCANO_ROOT}/src/plot/Plot.cpp
+    ${VOLCANO_ROOT}/src/plot/PlotLayout.cpp
+    ${VOLCANO_ROOT}/src/plot/PlotInteraction.cpp
     ${VOLCANO_ROOT}/src/plot/Axes.cpp
+    ${VOLCANO_ROOT}/src/plot/AxesConfig.cpp
+    ${VOLCANO_ROOT}/src/plot/AxesPlots.cpp
+    ${VOLCANO_ROOT}/src/plot/AxesAutoscale.cpp
+    ${VOLCANO_ROOT}/src/plot/AxesTransform.cpp
+    ${VOLCANO_ROOT}/src/plot/AxesNav.cpp
     ${VOLCANO_ROOT}/src/plot/Transform.cpp
     ${VOLCANO_ROOT}/src/plot/Style.cpp
+    ${VOLCANO_ROOT}/src/plot/StyleSeaborn.cpp
+    ${VOLCANO_ROOT}/src/plot/StylePresets.cpp
     ${VOLCANO_ROOT}/src/plot/Colormap.cpp
-    ${VOLCANO_ROOT}/src/plot/ColormapData.cpp
+    ${VOLCANO_ROOT}/src/plot/ColormapDataSequential.cpp
+    ${VOLCANO_ROOT}/src/plot/ColormapDataDiverging.cpp
+    ${VOLCANO_ROOT}/src/plot/ColormapDataQualitative.cpp
+    ${VOLCANO_ROOT}/src/plot/ColormapDataMisc.cpp
     ${VOLCANO_ROOT}/src/plot/Color.cpp
     ${VOLCANO_ROOT}/src/plot/DataSeries.cpp
     ${VOLCANO_ROOT}/src/plot/Normalize.cpp
     ${VOLCANO_ROOT}/src/plot/Annotation.cpp
-    ${VOLCANO_ROOT}/src/plot/Rc.cpp
+    ${VOLCANO_ROOT}/src/plot/AnnotationArrow.cpp
+    ${VOLCANO_ROOT}/src/plot/AnnotationConnection.cpp
+    ${VOLCANO_ROOT}/src/plot/AnnotationLayout.cpp
+    ${VOLCANO_ROOT}/src/plot/RcParams.cpp
+    ${VOLCANO_ROOT}/src/plot/RcApply.cpp
+    ${VOLCANO_ROOT}/src/plot/RcStyle.cpp
     ${VOLCANO_ROOT}/src/plot/Serialize.cpp
+    ${VOLCANO_ROOT}/src/plot/SerializeReader.cpp
     ${VOLCANO_ROOT}/src/plot/GridSpec.cpp
     ${VOLCANO_ROOT}/src/plot/Scale.cpp
     ${VOLCANO_ROOT}/src/plot/Projection.cpp
     ${VOLCANO_ROOT}/src/plot/Mlab.cpp
+    ${VOLCANO_ROOT}/src/plot/MlabSpectral.cpp
+    ${VOLCANO_ROOT}/src/plot/MlabPcaKde.cpp
     ${VOLCANO_ROOT}/src/plot/Cycler.cpp
     ${VOLCANO_ROOT}/src/plot/Ticks.cpp
+    ${VOLCANO_ROOT}/src/plot/TicksLog.cpp
+    ${VOLCANO_ROOT}/src/plot/TicksFormat.cpp
+    ${VOLCANO_ROOT}/src/plot/TicksLogFormat.cpp
     ${VOLCANO_ROOT}/src/plot/Units.cpp
     ${VOLCANO_ROOT}/src/plot/Dates.cpp
+    ${VOLCANO_ROOT}/src/plot/DatesLocator.cpp
+    ${VOLCANO_ROOT}/src/plot/DatesAutoLocator.cpp
+    ${VOLCANO_ROOT}/src/plot/DatesFormatter.cpp
+    ${VOLCANO_ROOT}/src/plot/DatesConvert.cpp
     ${VOLCANO_ROOT}/src/plot/LineMarker.cpp
     ${VOLCANO_ROOT}/src/plot/Stroke.cpp
+    ${VOLCANO_ROOT}/src/plot/StrokeDecimate.cpp
+    ${VOLCANO_ROOT}/src/plot/StrokeSketch.cpp
+    ${VOLCANO_ROOT}/src/plot/StrokeMarkers.cpp
     ${VOLCANO_ROOT}/src/plot/Events.cpp
     ${VOLCANO_ROOT}/src/plot/Interaction.cpp
     ${VOLCANO_ROOT}/src/plot/Widgets.cpp
+    ${VOLCANO_ROOT}/src/plot/WidgetsSelect.cpp
+    ${VOLCANO_ROOT}/src/plot/WidgetsCursor.cpp
+    ${VOLCANO_ROOT}/src/plot/WidgetsSubplotTool.cpp
     ${VOLCANO_ROOT}/src/plot/Animation.cpp
     ${VOLCANO_ROOT}/src/plot/plots/ScatterPlot.cpp
+    ${VOLCANO_ROOT}/src/plot/plots/ScatterPlotDraw.cpp
+    ${VOLCANO_ROOT}/src/plot/plots/ScatterPlotVector.cpp
     ${VOLCANO_ROOT}/src/plot/plots/LinePlot.cpp
+    ${VOLCANO_ROOT}/src/plot/plots/LinePlotDraw.cpp
+    ${VOLCANO_ROOT}/src/plot/plots/LinePlotMarkers.cpp
+    ${VOLCANO_ROOT}/src/plot/plots/LinePlotVector.cpp
     ${VOLCANO_ROOT}/src/plot/plots/BarPlot.cpp
     ${VOLCANO_ROOT}/src/plot/plots/GroupedBarPlot.cpp
     ${VOLCANO_ROOT}/src/plot/plots/BarLabelPlot.cpp
@@ -37,11 +75,15 @@ set(VOLCANO_PLOT_SOURCES
     ${VOLCANO_ROOT}/src/plot/plots/FillPlot.cpp
     ${VOLCANO_ROOT}/src/plot/plots/FillBetweenPlot.cpp
     ${VOLCANO_ROOT}/src/plot/plots/HistPlot.cpp
+    ${VOLCANO_ROOT}/src/plot/plots/HistPlotBins.cpp
     ${VOLCANO_ROOT}/src/plot/plots/Hist2DPlot.cpp
     ${VOLCANO_ROOT}/src/plot/plots/HexbinPlot.cpp
     ${VOLCANO_ROOT}/src/plot/plots/ErrorbarPlot.cpp
     ${VOLCANO_ROOT}/src/plot/plots/BoxPlot.cpp
+    ${VOLCANO_ROOT}/src/plot/plots/BoxPlotStats.cpp
     ${VOLCANO_ROOT}/src/plot/plots/ReferenceLines.cpp
+    ${VOLCANO_ROOT}/src/plot/plots/ReferenceLinesVector.cpp
+    ${VOLCANO_ROOT}/src/plot/plots/ReferenceLinesEvent.cpp
     ${VOLCANO_ROOT}/src/plot/plots/PiePlot.cpp
     ${VOLCANO_ROOT}/src/plot/plots/HeatmapPlot.cpp
     ${VOLCANO_ROOT}/src/plot/plots/MatshowPlot.cpp
@@ -50,8 +92,12 @@ set(VOLCANO_PLOT_SOURCES
     ${VOLCANO_ROOT}/src/plot/plots/SpyPlot.cpp
     ${VOLCANO_ROOT}/src/plot/plots/FigImagePlot.cpp
     ${VOLCANO_ROOT}/src/plot/plots/ContourPlot.cpp
+    ${VOLCANO_ROOT}/src/plot/plots/ContourPlotDraw.cpp
+    ${VOLCANO_ROOT}/src/plot/plots/ContourPlotVector.cpp
+    ${VOLCANO_ROOT}/src/plot/plots/ContourPlotFill.cpp
     ${VOLCANO_ROOT}/src/plot/Triangulation.cpp
     ${VOLCANO_ROOT}/src/plot/plots/TriContourPlot.cpp
+    ${VOLCANO_ROOT}/src/plot/plots/TriContourPlotFilled.cpp
     ${VOLCANO_ROOT}/src/plot/plots/TripcolorPlot.cpp
     ${VOLCANO_ROOT}/src/plot/plots/TriplotPlot.cpp
     ${VOLCANO_ROOT}/src/plot/plots/BarbsPlot.cpp
@@ -90,8 +136,18 @@ set(VOLCANO_PLOT_SOURCES
     ${VOLCANO_ROOT}/src/plot/plots/FunctionPlot.cpp
     ${VOLCANO_ROOT}/src/plot/plots/NavCubePlot.cpp
     ${VOLCANO_ROOT}/src/plot/Path.cpp
+    ${VOLCANO_ROOT}/src/plot/PathShapes.cpp
+    ${VOLCANO_ROOT}/src/plot/PathTriangulate.cpp
+    ${VOLCANO_ROOT}/src/plot/PathClip.cpp
     ${VOLCANO_ROOT}/src/plot/Collections.cpp
+    ${VOLCANO_ROOT}/src/plot/CollectionsCore.cpp
+    ${VOLCANO_ROOT}/src/plot/CollectionsDraw.cpp
+    ${VOLCANO_ROOT}/src/plot/CollectionsVector.cpp
     ${VOLCANO_ROOT}/src/plot/Specialized.cpp
+    ${VOLCANO_ROOT}/src/plot/SpecializedSankey.cpp
+    ${VOLCANO_ROOT}/src/plot/SpecializedSquarify.cpp
+    ${VOLCANO_ROOT}/src/plot/SpecializedWordCloud.cpp
+    ${VOLCANO_ROOT}/src/plot/SpecializedNetwork.cpp
 )
 
 volcano_add_component(volcano_plot

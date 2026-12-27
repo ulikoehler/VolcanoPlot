@@ -159,6 +159,33 @@ class TestLegendMarkerShapes:
             assert frac > 0.52, (
                 f"marker not triangle-shaped (centroid frac {frac:.2f})")
 
+    def test_marker_only_handle_has_no_line(self, tmp_path):
+        """linestyle='none' + marker → legend handle shows the marker
+        only (mpl HandlerLine2D draws no segment when linestyle is none)."""
+        fig = vp.figure(figsize=(4, 3))
+        ax = vp.gca()
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+        ax.plot([0, 1], [0.1, 0.1], linestyle="none", marker="o",
+                markersize=7, label="pts")
+        ax.legend(loc="upper right")
+        out = str(tmp_path / "markeronly.png")
+        fig.savefig(out, dpi=100)
+        _, _, img = read_png(out)
+        vp.close(fig)
+        h, w = img.shape[:2]
+        crop = img[: h // 2, w // 2 :]
+        blue = ((crop[:, :, 2].astype(int) > 120)
+                & (crop[:, :, 0].astype(int) < 100))
+        ys, xs = np.nonzero(blue)
+        assert len(xs) > 0
+        x0 = xs.min()
+        blob = xs < x0 + 30
+        spread = xs[blob].max() - xs[blob].min()
+        # a line handle spans the full handle length (~20px); a marker
+        # only blob is ~10px wide
+        assert spread < 18, f"marker-only handle drew a line (spread {spread})"
+
     def test_unmarked_line_has_no_marker(self, tmp_path):
         """marker=None → bare line handle (no blob at all beyond the
         thin segment)."""
@@ -188,16 +215,17 @@ class TestLegendBoxSize:
     for the same fixtures (4x4in @100dpi, loc='upper left')."""
 
     # (n entries, label length, legend kwargs, mpl frame w x h px)
+    # Sizes measured with matplotlib 3.10.9 (Agg, DejaVu Sans).
     CASES = [
-        (1, 5, {}, (99, 25)),
-        (4, 10, {}, (139, 89)),
-        (8, 15, {}, (179, 174)),
-        (8, 15, {"ncol": 2}, (342, 89)),
-        (6, 20, {"ncol": 3}, (342, 47)),
-        (4, 8, {"borderpad": 1.0, "labelspacing": 1.0}, (140, 127)),
-        (4, 8, {"handlelength": 4.0, "handletextpad": 2.0}, (167, 89)),
-        (10, 12, {"markerscale": 2.0}, (156, 217)),
-        (4, 8, {"title": "Header"}, (123, 111)),
+        (1, 5, {}, (97, 25)),
+        (4, 10, {}, (136, 88)),
+        (8, 15, {}, (176, 172)),
+        (8, 15, {"ncol": 2}, (342, 88)),
+        (6, 20, {"ncol": 3}, (342, 46)),
+        (4, 8, {"borderpad": 1.0, "labelspacing": 1.0}, (137, 125)),
+        (4, 8, {"handlelength": 4.0, "handletextpad": 2.0}, (165, 88)),
+        (10, 12, {"markerscale": 2.0}, (153, 214)),
+        (4, 8, {"title": "Header"}, (121, 109)),
     ]
 
     @staticmethod

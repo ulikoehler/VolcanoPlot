@@ -66,6 +66,9 @@ public:
                        ? -2 : 0;
         // mpl Line2D legend handles draw the line's own marker shape.
         if (h.points != 0) h.markerShape = series_.marker;
+        h.line = series_.lineStyle != LineStyle::None &&
+                 series_.lineWidth > 0.0f;
+        h.markerSizePt = series_.size;
         return {h};
     }
 

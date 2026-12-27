@@ -1,6 +1,6 @@
 // Hoisted module-body lambdas shared across binding groups
 #pragma once
-#include "26_artist_channels.hpp"
+#include "27_line_kwargs.hpp"
 namespace vpbind {
     inline auto mappableDefs = []<typename T, typename Get>(
                             py::class_<T>& cls, Get&& get) {

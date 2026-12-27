@@ -14,6 +14,8 @@
 #include <volcano/plot/plots/ContourPlot.hpp>
 #include <volcano/plot/Collections.hpp>
 
+#include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -713,4 +715,96 @@ TEST(VectorSvg, ErrorbarLegendEmitsOpsPrimitives) {
     EXPECT_NE(doc.find("stroke=\"#00c800\""), std::string::npos);
     EXPECT_NE(doc.find("stroke=\"#1f77b4\""), std::string::npos);
     EXPECT_NE(doc.find("fill=\"#ff0000\""), std::string::npos);
+}
+
+namespace {
+
+/// Count vertices of every closed filled SVG path whose fill matches
+/// `fill` and whose first point lies in the given rectangle.
+std::vector<int> closedPathVertices(const std::string& doc,
+                                    std::string_view fill,
+                                    float xMin, float xMax,
+                                    float yMin, float yMax) {
+    std::vector<int> out;
+    const std::string key = "fill=\"" + std::string(fill) + "\"";
+    for (size_t p = doc.find("<path d=\"M "); p != std::string::npos;
+         p = doc.find("<path d=\"M ", p + 1)) {
+        auto end = doc.find("\"", p + 10);
+        if (end == std::string::npos) break;
+        auto keyPos = doc.find(key, end);
+        if (keyPos == std::string::npos || keyPos > end + 120) continue;
+        auto d = doc.substr(p + 9, end - p - 9);
+        if (d.find('Z') == std::string::npos) continue;
+        float x = 0, y = 0;
+        if (std::sscanf(d.c_str(), "M %f %f", &x, &y) != 2) continue;
+        if (x < xMin || x > xMax || y < yMin || y > yMax) continue;
+        out.push_back(int(std::count(d.begin(), d.end(), 'L')) + 1);
+    }
+    return out;
+}
+
+} // namespace
+
+TEST(VectorSvg, LegendHandleUsesMarkerShape) {
+    // Bug: the vector legend path always drew a generic disc for line
+    // handles, ignoring the artist's marker shape.
+    PlotTestHarness harness(400, 300);
+    Figure fig;
+    auto* ax = fig.addAxes();
+    Series2D s;
+    s.points = {{0.0f, 0.05f}, {1.0f, 0.05f}};
+    s.color = Color::fromRgba8(255, 0, 0, 255);
+    s.label = "Tri";
+    s.marker = MarkerStyle::Triangle;
+    s.size = 10.0f;
+    ax->addPlot(std::make_unique<LinePlot>(std::move(s)));
+    ax->style().legend.visible = true;
+    ax->style().legend.location = "upper right";
+    TmpFile f("volcano_vec_legshape.svg");
+    ASSERT_TRUE(harness.renderer().savefig(fig, f.path));
+    auto doc = readText(f.path);
+    // Upper-right legend handle region (SVG px, y-down): the data line
+    // sits at the axes bottom, so only the legend emits ink up here.
+    auto verts = closedPathVertices(doc, "#ff0000", 200.0f, 400.0f,
+                                    0.0f, 150.0f);
+    ASSERT_FALSE(verts.empty()) << "no legend marker polygon found";
+    EXPECT_NE(std::find(verts.begin(), verts.end(), 3), verts.end())
+        << "triangle marker not emitted as a 3-vertex polygon";
+}
+
+TEST(VectorSvg, MarkerOnlyLegendHandleHasNoLine) {
+    PlotTestHarness harness(400, 300);
+    Figure fig;
+    auto* ax = fig.addAxes();
+    Series2D s;
+    s.points = {{0.0f, 0.05f}, {1.0f, 0.05f}};
+    s.color = Color::fromRgba8(255, 0, 0, 255);
+    s.label = "Pts";
+    s.marker = MarkerStyle::Circle;
+    s.lineStyle = LineStyle::None;
+    s.size = 10.0f;
+    ax->addPlot(std::make_unique<LinePlot>(std::move(s)));
+    ax->style().legend.visible = true;
+    ax->style().legend.location = "upper right";
+    TmpFile f("volcano_vec_legmarkeronly.svg");
+    ASSERT_TRUE(harness.renderer().savefig(fig, f.path));
+    auto doc = readText(f.path);
+    // Count red stroked paths (line handles) starting in the legend
+    // corner; the data line is at the axes bottom, so any stroke in the
+    // upper-right quadrant can only be the legend handle.
+    int legendStrokes = 0;
+    for (size_t p = doc.find("<path d=\"M "); p != std::string::npos;
+         p = doc.find("<path d=\"M ", p + 1)) {
+        auto end = doc.find("\"", p + 10);
+        if (end == std::string::npos) break;
+        auto d = doc.substr(p + 9, end - p - 9);
+        if (d.find('Z') != std::string::npos) continue;
+        auto attr = doc.substr(end, 160);
+        if (attr.find("stroke=\"#ff0000\"") == std::string::npos) continue;
+        float x = 0, y = 0;
+        if (std::sscanf(d.c_str(), "M %f %f", &x, &y) != 2) continue;
+        if (x > 200.0f && y < 150.0f) ++legendStrokes;
+    }
+    EXPECT_EQ(legendStrokes, 0)
+        << "linestyle=none legend handle drew a line segment";
 }

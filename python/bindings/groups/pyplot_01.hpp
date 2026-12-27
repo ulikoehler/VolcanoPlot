@@ -186,22 +186,27 @@ inline void pyplot_001(py::module_& m) {
                 float alpha, const std::string& label,
                 const py::object& markevery,
                 const py::object& transform,
-                const py::object& pathEffects) {
+                const py::object& pathEffects,
+                const py::kwargs& kw) {
                  auto a = gca();
                  // mpl plot(y), plot(y, fmt), plot(x, y), plot(x, y, fmt).
+                 PyLine2D ln;
                  if (y.is_none())
-                     return axesPlot(a, implicitX(x), x, fmt, color,
-                                     linewidth, marker, linestyle,
-                                     markersize, alpha, label, markevery,
-                                     transform, pathEffects);
-                 if (py::isinstance<py::str>(y) && fmt.is_none())
-                     return axesPlot(a, implicitX(x), x, y, color,
-                                     linewidth, marker, linestyle,
-                                     markersize, alpha, label, markevery,
-                                     transform, pathEffects);
-                 return axesPlot(a, x, y, fmt, color, linewidth, marker,
-                                 linestyle, markersize, alpha, label,
-                                 markevery, transform, pathEffects);
+                     ln = axesPlot(a, implicitX(x), x, fmt, color,
+                                   linewidth, marker, linestyle,
+                                   markersize, alpha, label, markevery,
+                                   transform, pathEffects);
+                 else if (py::isinstance<py::str>(y) && fmt.is_none())
+                     ln = axesPlot(a, implicitX(x), x, y, color,
+                                   linewidth, marker, linestyle,
+                                   markersize, alpha, label, markevery,
+                                   transform, pathEffects);
+                 else
+                     ln = axesPlot(a, x, y, fmt, color, linewidth, marker,
+                                   linestyle, markersize, alpha, label,
+                                   markevery, transform, pathEffects);
+                 applyLineKwargs(ln, kw);
+                 return py::cast(ln);
              },
              py::arg("x"), py::arg("y") = py::none(),
              py::arg("fmt") = py::none(), py::arg("color") = py::none(),

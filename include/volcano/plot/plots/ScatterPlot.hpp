@@ -52,6 +52,7 @@ public:
         LegendHandle h{label(), legendColor(), legendMarker()};
         // mpl: the PathCollection handle inherits the scatter marker.
         h.markerShape = series_.marker;
+        h.markerSizePt = series_.size;
         if (series_.markerEdgeColor && series_.markerEdgeColor->a > 0.0f) {
             h.edgeColor = *series_.markerEdgeColor;
             h.lineWidthPt = series_.markerEdgeWidth;

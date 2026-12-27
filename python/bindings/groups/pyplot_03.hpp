@@ -165,25 +165,25 @@ inline void pyplot_003(py::module_& m) {
              py::arg("linewidth") = 1.5f);
     m.def("axhspan",
              [](const py::object& ymin, const py::object& ymax,
-                const py::object& color) {
+                const py::object& color, const py::kwargs& kw) {
                  auto ax = gca();
-                 ax.ax->axhspan(
+                 auto& p = ax.ax->axhspan(
                      scalarUnits(ymin, ax, false),
-                     scalarUnits(ymax, ax, false),
-                     lineColor(color,
-                               plot::Color::fromRgba8(200, 200, 200, 128)));
+                     scalarUnits(ymax, ax, false), spanColor(color, kw));
+                 if (kw && kw.contains("label") && !kw["label"].is_none())
+                     p.setLabel(kw["label"].cast<std::string>());
              },
              py::arg("ymin"), py::arg("ymax"),
              py::arg("color") = py::none());
     m.def("axvspan",
              [](const py::object& xmin, const py::object& xmax,
-                const py::object& color) {
+                const py::object& color, const py::kwargs& kw) {
                  auto ax = gca();
-                 ax.ax->axvspan(
+                 auto& p = ax.ax->axvspan(
                      scalarUnits(xmin, ax, true),
-                     scalarUnits(xmax, ax, true),
-                     lineColor(color,
-                               plot::Color::fromRgba8(200, 200, 200, 128)));
+                     scalarUnits(xmax, ax, true), spanColor(color, kw));
+                 if (kw && kw.contains("label") && !kw["label"].is_none())
+                     p.setLabel(kw["label"].cast<std::string>());
              },
              py::arg("xmin"), py::arg("xmax"),
              py::arg("color") = py::none());

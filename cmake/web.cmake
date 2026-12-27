@@ -16,16 +16,49 @@ endif()
 set(VOLCANO_WEB_SOURCES
     ${VOLCANO_ROOT}/src/web/OpStream.cpp
     ${VOLCANO_ROOT}/src/web/OpGpuServices.cpp
+    ${VOLCANO_ROOT}/src/web/OpGpuServicesBin.cpp
+    ${VOLCANO_ROOT}/src/web/OpGpuServicesTess.cpp
+    ${VOLCANO_ROOT}/src/web/OpGpuServicesRaster.cpp
+    ${VOLCANO_ROOT}/src/web/OpGpuServicesStream.cpp
     ${VOLCANO_ROOT}/src/web/OpRenderers.cpp
+    ${VOLCANO_ROOT}/src/web/OpRenderersPoint.cpp
     ${VOLCANO_ROOT}/src/web/OpRenderers2.cpp
     ${VOLCANO_ROOT}/src/web/OpRenderers3.cpp
+    ${VOLCANO_ROOT}/src/web/OpRenderers3Gpu.cpp
+    ${VOLCANO_ROOT}/src/web/OpRenderers3Eval.cpp
     ${VOLCANO_ROOT}/src/web/OpRenderers4.cpp
     ${VOLCANO_ROOT}/src/web/bindings.cpp
+    ${VOLCANO_ROOT}/src/web/bindings_plots2d_a.cpp
+    ${VOLCANO_ROOT}/src/web/bindings_plots2d_b.cpp
+    ${VOLCANO_ROOT}/src/web/bindings_3d.cpp
     # backend-neutral render engine pieces (no volcano_core/backend)
     ${VOLCANO_ROOT}/src/render/TickLayout.cpp
     ${VOLCANO_ROOT}/src/render/VectorWriters.cpp
+    ${VOLCANO_ROOT}/src/render/VectorWritersSvg.cpp
+    ${VOLCANO_ROOT}/src/render/VectorWritersPdf.cpp
+    ${VOLCANO_ROOT}/src/render/VectorWritersEps.cpp
+    ${VOLCANO_ROOT}/src/render/VectorWritersPgf.cpp
     ${VOLCANO_ROOT}/src/render/VectorRenderer.cpp
+    ${VOLCANO_ROOT}/src/render/VectorRendererAxes.cpp
+    ${VOLCANO_ROOT}/src/render/VectorRendererLabels.cpp
+    ${VOLCANO_ROOT}/src/render/VectorRendererAnnotations.cpp
+    ${VOLCANO_ROOT}/src/render/VectorRendererLegend.cpp
+    ${VOLCANO_ROOT}/src/render/VectorRendererLegendBox.cpp
+    ${VOLCANO_ROOT}/src/render/VectorRendererColorbar.cpp
     ${VOLCANO_ROOT}/src/render/Renderer.cpp   # web-safe once vk:: is gone
+    ${VOLCANO_ROOT}/src/render/RendererFrame.cpp
+    ${VOLCANO_ROOT}/src/render/RendererText.cpp
+    ${VOLCANO_ROOT}/src/render/RendererTextTicks.cpp
+    ${VOLCANO_ROOT}/src/render/RendererTextLayout.cpp
+    ${VOLCANO_ROOT}/src/render/RendererAxesDecor.cpp
+    ${VOLCANO_ROOT}/src/render/RendererPolar.cpp
+    ${VOLCANO_ROOT}/src/render/RendererGeo.cpp
+    ${VOLCANO_ROOT}/src/render/RendererLegend.cpp
+    ${VOLCANO_ROOT}/src/render/RendererLegendPaint.cpp
+    ${VOLCANO_ROOT}/src/render/RendererColorbar.cpp
+    ${VOLCANO_ROOT}/src/render/RendererAnnotations.cpp
+    ${VOLCANO_ROOT}/src/render/RendererSave.cpp
+    ${VOLCANO_ROOT}/src/render/RendererExport.cpp
     ${VOLCANO_ROOT}/src/render/Offload.cpp
     ${VOLCANO_ROOT}/src/render/primitives/SpineRendererBase.cpp
 )

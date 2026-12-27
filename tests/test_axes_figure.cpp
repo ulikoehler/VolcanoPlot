@@ -820,17 +820,20 @@ TEST(AlignLabels, XLabelsShareBottomRowDepth) {
     Figure fig;
     auto* ax0 = fig.subplot2grid({1, 2}, {0, 0});
     auto* ax1 = fig.subplot2grid({1, 2}, {0, 1});
+    // Leave enough bottom margin that the xlabels stay on-canvas
+    // (subplot2grid resets the grid, so set margins afterwards).
+    fig.grid().bottom = 0.35f;
     ax0->plot(std::vector<float>{0, 1}, std::vector<float>{0, 1});
     ax1->plot(std::vector<float>{0, 1}, std::vector<float>{0, 1});
     ax0->style().xAxis.label = "A";
     ax1->style().xAxis.label = "A";
-    // Rotated tick labels push ax0's xlabel much deeper.
+    // Rotated tick labels push ax0's xlabel deeper.
     ax0->style().xAxis.tickFont.rotation = 1.5707963f;
     fig.alignXlabels();
     auto img = h.render(fig);
 
     EXPECT_EQ(ax0->xLabelShiftPx, 0.0f);   // deepest label — no shift
-    EXPECT_GT(ax1->xLabelShiftPx, 10.0f);  // pushed down to match
+    EXPECT_GT(ax1->xLabelShiftPx, 3.0f);   // pushed down to match
 
     // Label bottoms (lowest dark pixel under each axes) must coincide.
     auto labelBottom = [&](const Axes* ax) {

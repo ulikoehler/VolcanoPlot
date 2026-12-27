@@ -22,7 +22,8 @@ inline void axes_001(py::class_<PyAxes>& cls_axes_1) {
                     float alpha, const std::string& label,
                     const py::object& markevery,
                     const py::object& transform,
-                    const py::object& pathEffects) {
+                    const py::object& pathEffects,
+                    const py::kwargs& kw) {
                      // mpl plot(...) → list[Line2D].
                      py::list out;
                      PyLine2D ln;
@@ -40,6 +41,7 @@ inline void axes_001(py::class_<PyAxes>& cls_axes_1) {
                          ln = axesPlot(a, x, y, fmt, color, linewidth, marker,
                                        linestyle, markersize, alpha, label,
                                        markevery, transform, pathEffects);
+                     applyLineKwargs(ln, kw);
                      out.append(py::cast(ln));
                      return out;
                  },

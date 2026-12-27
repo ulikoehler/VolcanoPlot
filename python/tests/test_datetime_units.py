@@ -27,8 +27,8 @@ class TestDatetimeScalars:
                     datetime.datetime(2024, 5, 1))
         lo, hi = ax.get_xlim()
         vp.close(fig)
-        # mpl epoch-based ordinals: 2024-02-01 ≈ 739151
-        assert 739000 < lo < 739200
+        # mpl date2num epoch is 1970-01-01: 2024-02-01 = 19754 days
+        assert 19750 < lo < 19760
         assert hi > lo + 50  # ~90 days apart
 
     def test_set_xlim_tuple_form(self):
@@ -47,7 +47,9 @@ class TestDatetimeScalars:
         vp.close(fig)
         import conftest
         w, h, img = conftest.read_png(out)
-        # the span must actually paint red ink inside the axes
-        red = ((img[:, :, 0].astype(int) > 150)
-               & (img[:, :, 1].astype(int) < 140)).sum()
+        # the span must actually paint red ink inside the axes — alpha
+        # 0.2 over white yields a pink tint (r-g ≈ 51), not pure red.
+        r = img[:, :, 0].astype(int)
+        g = img[:, :, 1].astype(int)
+        red = ((r > 200) & (r - g > 30)).sum()
         assert red > 500

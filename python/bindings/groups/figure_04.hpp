@@ -76,19 +76,47 @@ inline void figure_004(py::class_<PyFigure, std::shared_ptr<PyFigure>>& cls_figu
         // mpl fig.autofmt_xdate: rotate x tick labels (30° right-aligned
         // by default) so date labels don't overlap.
     cls_figure_1.def("autofmt_xdate",
-             [](PyFigure& f, float rotation, const std::string& ha,
-                const std::string& which) {
-                 for (auto* ax : f.fig().allAxes()) {
-                     auto& xf = ax->style().xAxis.tickFont;
+             [](PyFigure& f, float bottom, float rotation,
+                const std::string& ha, const std::string& which) {
+                 auto axes = f.fig().allAxes();
+                 bool allSubplots = !axes.empty();
+                 for (auto* ax : axes)
+                     if (!ax->subplotSpec()) allSubplots = false;
+                 auto styleLabels = [&](plot::Axes& ax) {
+                     auto& xf = ax.style().xAxis.tickFont;
                      xf.rotation = rotation * float(M_PI) / 180.0f;
                      if (ha == "right") xf.halign = plot::HAlign::Right;
                      else if (ha == "center")
                          xf.halign = plot::HAlign::Center;
                      else if (ha == "left") xf.halign = plot::HAlign::Left;
+                 };
+                 if (axes.size() == 1) {
+                     styleLabels(*axes[0]);
+                 } else if (allSubplots) {
+                     // mpl: rotate only last-row subplots; hide the x tick
+                     // labels and clear the xlabel on all others.
+                     for (auto* ax : axes) {
+                         const auto& sp = *ax->subplotSpec();
+                         const bool lastRow = sp.grid &&
+                             sp.row + sp.rowSpan >= sp.grid->rows();
+                         if (lastRow) {
+                             styleLabels(*ax);
+                         } else {
+                             py::kwargs kw;
+                             kw["labelbottom"] = py::bool_(false);
+                             applyTickParams(*ax, true, "major", false, kw);
+                             ax->style().xAxis.label.clear();
+                         }
+                     }
                  }
+                 // mpl: subplots_adjust(bottom=bottom) when every axes has
+                 // a SubplotSpec (adjust_compatible layout engine).
+                 if (allSubplots)
+                     f.fig().grid().bottom = bottom;
+                 f.fig().markStale();
              },
-             py::arg("rotation") = 30.0f, py::arg("ha") = "right",
-             py::arg("which") = "major");
+             py::arg("bottom") = 0.2f, py::arg("rotation") = 30.0f,
+             py::arg("ha") = "right", py::arg("which") = "major");
         // mpl fig.figimage(Z, xo, yo): pixel-space RGBA overlay that
         // ignores axes coordinates (watermarks, logos).
     cls_figure_1.def("figimage",

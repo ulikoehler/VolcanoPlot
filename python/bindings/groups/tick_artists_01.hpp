@@ -169,7 +169,12 @@ inline void tick_artists_001(py::class_<PyTickLabel>& cls_tick_artists_1, py::mo
                  if (t.index < 0) return t.as().visible;
                  const auto& hidden = t.minor ? t.tc().hiddenMinorLabels
                                               : t.tc().hiddenLabels;
-                 return !hidden.contains(t.index);
+                 if (hidden.contains(t.index)) return false;
+                 // tick_params(labelbottom/labelleft=False) turns off the
+                 // whole label side (mpl sets the label visibility).
+                 const auto& furn =
+                     t.isX ? t.ax->xFurniture() : t.ax->yFurniture();
+                 return furn.labelsNear || furn.labelsFar;
              });
     cls_tick_artists_1.def("get_figure", [](const PyTickLabel& t) { return t.owner; });
     cls_tick_artists_1.def_property_readonly("figure",

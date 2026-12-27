@@ -9,12 +9,15 @@ set(VOLCANO_BACKEND_SOURCES
 if(VOLCANO_BUILD_SCREEN_BACKEND)
     list(APPEND VOLCANO_BACKEND_SOURCES
         ${VOLCANO_ROOT}/src/backend/ScreenBackend.cpp
+        ${VOLCANO_ROOT}/src/backend/ScreenBackendEvents.cpp
+        ${VOLCANO_ROOT}/src/backend/ScreenBackendFrame.cpp
     )
 endif()
 
 if(VOLCANO_BUILD_HEADLESS_BACKEND)
     list(APPEND VOLCANO_BACKEND_SOURCES
         ${VOLCANO_ROOT}/src/backend/HeadlessBackend.cpp
+        ${VOLCANO_ROOT}/src/backend/HeadlessBackendBlit.cpp
     )
 endif()
 

@@ -234,6 +234,12 @@ struct LegendHandle {
     /// the handle markers are drawn in this shape instead of generic
     /// discs. MarkerStyle::None → legacy filled discs.
     MarkerStyle markerShape = MarkerStyle::None;
+    /// mpl: a Line2D handle draws its segment only when the artist's
+    /// linestyle is not 'none' (marker-only artists show markers only).
+    bool line = true;
+    /// Artist markersize in points (mpl legend.markerscale multiplies
+    /// this). 0 → fall back to the legend font-size-derived size.
+    float markerSizePt = 0.0f;
     /// Custom handle drawing (mpl HandlerBase custom artists): when
     /// non-empty, these ops replace the built-in handle entirely —
     /// e.g. an errorbar line with cap ticks, a colorbar strip, a

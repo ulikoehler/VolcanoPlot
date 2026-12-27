@@ -232,6 +232,14 @@ private:
     void drawText(Cmd& cmd, const plot::Axes& axes,
                   plot::Rect2D rect);
 
+    /// X-axis tick labels, offset text, axis label, secondary axis.
+    void drawXAxisText(Cmd& cmd, const plot::Axes& axes,
+                       plot::Rect2D rect);
+
+    /// Y-axis tick labels, offset text, axis label, secondary axis.
+    void drawYAxisText(Cmd& cmd, const plot::Axes& axes,
+                       plot::Rect2D rect);
+
     /// Draw axis spines (border lines) and tick marks for one axes.
     void drawSpines(Cmd& cmd, const plot::Axes& axes,
                     plot::Rect2D rect);
@@ -306,6 +314,21 @@ private:
     static encode::SaveOptions resolveSaveOpts(encode::SaveOptions opts,
                                                encode::ImageFormat fmt);
 
+    /// mpl savefig(dpi=N) renders at N dpi (fonts, ticks and markers are
+    /// re-derived from points at that resolution) instead of upscaling
+    /// the canvas-dpi frame. Temporarily switches the figure dpi and
+    /// the backend extent; restores both on destruction.
+    struct SaveDpiScope {
+        SaveDpiScope(Renderer& r, plot::Figure& f, float dpi);
+        ~SaveDpiScope();
+        bool active = false;
+
+        Renderer& r_;
+        plot::Figure& f_;
+        float oldDpi_ = 100.0f;
+        uint32_t oldW_ = 0, oldH_ = 0;
+    };
+
     // --- legend internals (shared by axes + figure legends) ---
     /// One legend row: label + handle color/shape.
     struct LegendEntry {
@@ -319,6 +342,10 @@ private:
         /// LegendHandle::markerShape — mpl marker shape for the handle
         /// markers (None → generic discs).
         plot::MarkerStyle markerShape = plot::MarkerStyle::None;
+        /// LegendHandle::line — draw the handle line segment.
+        bool line = true;
+        /// LegendHandle::markerSizePt — artist markersize in points.
+        float markerSizePt = 0.0f;
         /// LegendHandle::ops — custom handle drawing ops (empty → the
         /// built-in marker/points handle applies).
         std::vector<plot::LegendHandleOp> ops;
