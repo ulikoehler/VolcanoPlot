@@ -218,7 +218,7 @@ Median `savefig` wall time, milliseconds (smaller = better).
 | imshow_4M none @ dpi300 | 713.6 | 825.5 | 91.1 | 0.86× | 7.83× |
 | imshow_16M none @ dpi400 | 2323.5 | 3651.2 | 232.1 | 0.64× | 10.01× |
 | imshow_9M bilinear | 1114.0 | 6024.0 | 143.8 | 0.18× | 7.75× |
-| contourf_400 | 72.1 | 173.0 | 110.7 | 0.42× | 0.65× |
+| contourf_400 | 72.1 | 173.0 | 27.5 | 0.42× | 2.62× |
 
 ### 3D (mplot3d)
 
