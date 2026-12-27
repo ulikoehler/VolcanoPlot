@@ -687,10 +687,71 @@ void ContourfPlot::marchingSquaresFilled() {
 
 void ContourfPlot::prepare(render::Renderer& r) {
     computeLevels();
-    marchingSquaresFilled();
-    if (!renderer_) renderer_ = r.gpu().createFillRenderer();
-    if (!positions_.empty()) {
-        renderer_->upload(std::span{positions_}, std::span{colors_});
+    gpuEval_ = false;
+    // GPU per-pixel band eval: the field uploads once as a texture and
+    // the fragment shader classifies each pixel into a level band — no
+    // CPU polygon tessellation. Skipped when hatches need the CPU band
+    // rings, the level set is unusable, the backend lacks the path, or
+    // the grid is small (the ~20 ms fixed upload/pipeline cost beats
+    // CPU marching squares only above ~800k cell·level work units —
+    // measured on the bench_matrix contourf cases); non-affine scales
+    // downgrade lazily in draw().
+    if (config_.hatches.empty() && !config_.levels.empty() &&
+        !gpuEvalDisabled_ && config_.levels.size() <= 64 &&
+        grid_.width >= 2 && grid_.height >= 2 &&
+        int64_t(grid_.width) * grid_.height *
+                int64_t(config_.levels.size()) >= 800'000 &&
+        grid_.values.size() >= size_t(grid_.width) * grid_.height &&
+        render::OffloadConfig::allowGpu(
+            render::OffloadConfig::global().contours)) {
+        if (!gpuRenderer_)
+            gpuRenderer_ = r.gpu().createContourfEvalRenderer();
+        // grid_ is immutable post-construction; re-upload only when the
+        // level set or colormap changes (mutableConfig() exposes both).
+        const Colormap* cmap = config_.cmap ? config_.cmap
+                                            : &defaultColormap();
+        bool stale = uploadedLevels_ != config_.levels ||
+                     uploadedCmap_ != cmap ||
+                     uploadedW_ != grid_.width ||
+                     uploadedH_ != grid_.height;
+        if (gpuRenderer_ && stale) {
+            // Band colours identical to marchingSquaresFilled().
+            const auto& L = config_.levels;
+            auto [vmin, vmax] = gridValueRange(grid_);
+            float vrange = vmax - vmin;
+            if (vrange <= 0.0f) vrange = 1.0f;
+            int numBands = int(L.size()) - 1;
+            std::vector<Color> bandColors(size_t(numBands) + 1);
+            for (int b = 0; b <= numBands; ++b) {
+                float lo = (b == 0) ? (vmin - 1.0f) : L[b - 1];
+                float hi = (b == numBands) ? (vmax + 1.0f) : L[b];
+                float mid = (lo + hi) * 0.5f;
+                float t = std::clamp((mid - vmin) / vrange, 0.0f, 1.0f);
+                bandColors[b] = cmap->sample(t);
+            }
+            // Contourf row 0 always sits at yRange.min (the CPU fill
+            // ignores Grid2D::origin).
+            if (gpuRenderer_->upload(grid_.values, grid_.width,
+                                     grid_.height, grid_.xRange,
+                                     grid_.yRange, config_.levels,
+                                     bandColors, true)) {
+                uploadedLevels_ = config_.levels;
+                uploadedCmap_ = cmap;
+                uploadedW_ = grid_.width;
+                uploadedH_ = grid_.height;
+            } else {
+                gpuRenderer_.reset();
+                gpuEvalDisabled_ = true;
+            }
+        }
+        gpuEval_ = gpuRenderer_ != nullptr;
+    }
+    if (!gpuEval_) {
+        marchingSquaresFilled();
+        if (!renderer_) renderer_ = r.gpu().createFillRenderer();
+        if (!positions_.empty()) {
+            renderer_->upload(std::span{positions_}, std::span{colors_});
+        }
     }
     prepared_ = true;
 }
@@ -698,6 +759,32 @@ void ContourfPlot::prepare(render::Renderer& r) {
 void ContourfPlot::draw(render::Cmd& cmd, render::Renderer& r,
                         const Axes& axes, Rect2D rect) {
     if (!prepared_) return;
+    if (gpuEval_) {
+        // Keep strict CPU parity on non-affine scales: the CPU fill
+        // approximates band edges with straight screen-space chords
+        // while the eval path draws true (curved) level sets.
+        if (axes.projection().kind == ProjectionKind::Rectilinear &&
+            axes.xscale().kind == ScaleKind::Linear &&
+            axes.yscale().kind == ScaleKind::Linear) {
+            gpuRenderer_->draw(cmd, clipRectVk(rect, r.gpu().extent()),
+                               axes.transform());
+            return;
+        }
+        // Downgrade permanently: build the CPU mesh lazily.
+        gpuEval_ = false;
+        gpuEvalDisabled_ = true;
+        gpuRenderer_.reset();
+        uploadedLevels_.clear();
+        uploadedCmap_ = nullptr;
+        uploadedW_ = uploadedH_ = 0;
+        if (positions_.empty()) {
+            marchingSquaresFilled();
+            if (!renderer_) renderer_ = r.gpu().createFillRenderer();
+            if (!positions_.empty())
+                renderer_->upload(std::span{positions_},
+                                  std::span{colors_});
+        }
+    }
     if (!positions_.empty()) {
         Transform2D t = axes.transform();
         Rect2D vrect = clipRectVk(rect, r.gpu().extent());

@@ -21,6 +21,9 @@
 #include <volcano/core/ShaderModule.hpp>
 #include <volcano/plot/Types.hpp>
 #include <volcano/text/TextRenderer.hpp>
+#include "shaders/QuadVertGlsl.hpp"
+#include "shaders/ContourfEvalGlsl.hpp"
+#include "shaders/TransformGlsl.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -271,6 +274,115 @@ core::DescriptorPool& VulkanGpuServices::descPool() {
     return *descPool_;
 }
 
+VulkanGpuServices::ContourfShared& VulkanGpuServices::contourfShared() {
+    if (!contourfShared_) {
+        ContourfShared s;
+        const vk::Device device = this->device();
+        auto vertSrc = std::string(shaders::kQuadVertHead) +
+                       shaders::kScaleFn + shaders::kProjFn +
+                       shaders::kQuadVertMain;
+        auto fragSrc = std::string(shaders::kContourfFragHead) +
+                       shaders::kScaleInvFn + shaders::kProjFn +
+                       shaders::kProjInvFn + shaders::kContourfFragMain;
+        s.vert = core::ShaderModule(
+            device, core::ShaderModule::compileGlsl(vertSrc, "vert"));
+        s.frag = core::ShaderModule(
+            device, core::ShaderModule::compileGlsl(fragSrc, "frag"));
+
+        vk::DescriptorSetLayoutBinding bindings[3];
+        for (uint32_t i = 0; i < 3; ++i) {
+            bindings[i].setBinding(i)
+                .setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
+                .setDescriptorCount(1)
+                .setStageFlags(vk::ShaderStageFlagBits::eFragment);
+        }
+        vk::DescriptorSetLayoutCreateInfo dslci;
+        dslci.setBindings(bindings);
+        s.descLayout = device.createDescriptorSetLayoutUnique(dslci);
+
+        vk::PushConstantRange pc;
+        pc.setStageFlags(vk::ShaderStageFlagBits::eVertex |
+                         vk::ShaderStageFlagBits::eFragment)
+            .setOffset(0).setSize(sizeof(float) * 26);
+        vk::PipelineLayoutCreateInfo plci;
+        plci.setSetLayouts(s.descLayout.get()).setPushConstantRanges(pc);
+        s.pipelineLayout = device.createPipelineLayoutUnique(plci);
+
+        vk::PipelineShaderStageCreateInfo stages[2];
+        stages[0].setStage(vk::ShaderStageFlagBits::eVertex)
+            .setModule(s.vert.handle()).setPName("main");
+        stages[1].setStage(vk::ShaderStageFlagBits::eFragment)
+            .setModule(s.frag.handle()).setPName("main");
+
+        vk::VertexInputBindingDescription bind{
+            0, sizeof(float) * 2, vk::VertexInputRate::eVertex};
+        vk::VertexInputAttributeDescription attr{
+            0, 0, vk::Format::eR32G32Sfloat, 0};
+        vk::PipelineVertexInputStateCreateInfo visci;
+        visci.setVertexBindingDescriptions(bind)
+            .setVertexAttributeDescriptions(attr);
+
+        vk::PipelineInputAssemblyStateCreateInfo iaci;
+        iaci.setTopology(vk::PrimitiveTopology::eTriangleList);
+
+        vk::PipelineViewportStateCreateInfo vsci;
+        vsci.setViewportCount(1).setScissorCount(1);
+
+        vk::PipelineRasterizationStateCreateInfo rsci{};
+        rsci.setLineWidth(1.0f).setPolygonMode(vk::PolygonMode::eFill)
+            .setCullMode(vk::CullModeFlagBits::eNone);
+
+        vk::PipelineMultisampleStateCreateInfo msci;
+        msci.setRasterizationSamples(samples_);
+
+        vk::PipelineDepthStencilStateCreateInfo depthState{};
+        depthState.setDepthTestEnable(false).setDepthWriteEnable(false);
+
+        vk::PipelineColorBlendAttachmentState att;
+        att.setBlendEnable(true)
+            .setSrcColorBlendFactor(vk::BlendFactor::eSrcAlpha)
+            .setDstColorBlendFactor(vk::BlendFactor::eOneMinusSrcAlpha)
+            .setSrcAlphaBlendFactor(vk::BlendFactor::eOne)
+            .setDstAlphaBlendFactor(vk::BlendFactor::eOneMinusSrcAlpha)
+            .setColorWriteMask(vk::ColorComponentFlagBits::eR |
+                               vk::ColorComponentFlagBits::eG |
+                               vk::ColorComponentFlagBits::eB |
+                               vk::ColorComponentFlagBits::eA);
+        vk::PipelineColorBlendStateCreateInfo cbsci;
+        cbsci.setAttachments(att);
+
+        std::vector<vk::DynamicState> dyn = {
+            vk::DynamicState::eViewport, vk::DynamicState::eScissor};
+        vk::PipelineDynamicStateCreateInfo dsci;
+        dsci.setDynamicStates(dyn);
+
+        vk::GraphicsPipelineCreateInfo gpci;
+        gpci.setStages(stages).setPVertexInputState(&visci)
+            .setPInputAssemblyState(&iaci).setPViewportState(&vsci)
+            .setPRasterizationState(&rsci).setPMultisampleState(&msci)
+            .setPDepthStencilState(&depthState).setPColorBlendState(&cbsci)
+            .setPDynamicState(&dsci).setLayout(s.pipelineLayout.get())
+            .setRenderPass(renderPass_).setSubpass(0);
+
+        auto res = device.createGraphicsPipelineUnique(
+            pipelineCache().handle(), gpci);
+        if (res.result != vk::Result::eSuccess)
+            throw std::runtime_error("ContourfEval pipeline failed");
+        s.pipeline = std::move(res.value);
+
+        vk::SamplerCreateInfo sci;
+        sci.setMagFilter(vk::Filter::eNearest).setMinFilter(vk::Filter::eNearest)
+            .setMipmapMode(vk::SamplerMipmapMode::eNearest)
+            .setAddressModeU(vk::SamplerAddressMode::eClampToEdge)
+            .setAddressModeV(vk::SamplerAddressMode::eClampToEdge)
+            .setAddressModeW(vk::SamplerAddressMode::eClampToEdge);
+        s.sampler = device.createSamplerUnique(sci);
+
+        contourfShared_ = std::move(s);
+    }
+    return *contourfShared_;
+}
+
 // ── Buffer registry ─────────────────────────────────────────────────
 
 vk::Buffer VulkanGpuServices::vkBufferOf(GpuBuf token) const {
@@ -419,6 +531,10 @@ VulkanGpuServices::createPieRenderer() {
 std::unique_ptr<primitives::HeatmapRenderer>
 VulkanGpuServices::createHeatmapRenderer() {
     return primitives::makeHeatmapVk(*this);
+}
+std::unique_ptr<primitives::ContourfEvalRenderer>
+VulkanGpuServices::createContourfEvalRenderer() {
+    return primitives::makeContourfEvalVk(*this);
 }
 std::unique_ptr<primitives::SurfaceRenderer>
 VulkanGpuServices::createSurfaceRenderer() {

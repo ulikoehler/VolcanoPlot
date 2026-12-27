@@ -18,6 +18,7 @@
 #include <volcano/plot/Transform.hpp>
 #include <volcano/plot/Types.hpp>
 #include <volcano/render/Cmd.hpp>
+#include <volcano/render/primitives/ContourfEvalRenderer.hpp>
 #include <volcano/render/primitives/EnvelopeRenderer.hpp>
 
 #include <cstdint>
@@ -48,6 +49,7 @@ class GpuLineRenderer;
 class ReduceRenderer;
 class EvalRenderer;
 class KdeEvalRenderer;
+class ContourfEvalRenderer;
 }
 
 namespace volcano::render {
@@ -110,6 +112,10 @@ public:
         createPieRenderer() = 0;
     virtual std::unique_ptr<primitives::HeatmapRenderer>
         createHeatmapRenderer() = 0;
+    /// Per-pixel contourf band evaluator (no CPU polygon tessellation).
+    /// Default nullptr — the plot keeps its CPU marching-squares fill.
+    virtual std::unique_ptr<primitives::ContourfEvalRenderer>
+        createContourfEvalRenderer() { return nullptr; }
     virtual std::unique_ptr<primitives::SurfaceRenderer>
         createSurfaceRenderer() = 0;
     virtual std::unique_ptr<primitives::InstancedPathRenderer>

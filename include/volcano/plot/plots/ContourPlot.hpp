@@ -6,6 +6,7 @@
 #include "volcano/plot/Colormap.hpp"
 #include "volcano/render/primitives/LineSegmentRenderer.hpp"
 #include "volcano/render/primitives/FillRenderer.hpp"
+#include "volcano/render/primitives/ContourfEvalRenderer.hpp"
 #include <map>
 #include <vector>
 #include <string>
@@ -107,9 +108,10 @@ private:
 };
 
 /// Filled contour plot — filled bands between contour levels.
-/// Uses CPU marching squares with Sutherland-Hodgman polygon clipping
-/// to generate filled polygons for each level band, rendered via
-/// FillRenderer with per-vertex colors from the colormap.
+/// Large grids use GPU per-pixel band evaluation (ContourfEvalRenderer);
+/// smaller grids, hatches, and non-affine scales fall back to CPU
+/// marching squares with Sutherland-Hodgman polygon clipping rendered
+/// via FillRenderer with per-vertex colormap colours.
 class ContourfPlot : public IPlot {
 public:
     ContourfPlot(Grid2D grid, ContourConfig config = {});
@@ -149,6 +151,18 @@ private:
     ContourConfig config_;
     std::string label_;
     std::unique_ptr<render::primitives::FillRenderer> renderer_;
+    /// GPU per-pixel band evaluator (see prepare/draw): when set, the
+    /// CPU band polygons are never built.
+    bool gpuEval_ = false;
+    /// Latched when draw() downgrades to CPU for a non-affine scale —
+    /// avoids re-uploading the field every prepare.
+    bool gpuEvalDisabled_ = false;
+    std::unique_ptr<render::primitives::ContourfEvalRenderer> gpuRenderer_;
+    /// Upload signature: grid_ values are immutable after construction,
+    /// so the field texture only needs re-upload when these change.
+    std::vector<float> uploadedLevels_;
+    const Colormap* uploadedCmap_ = nullptr;
+    uint32_t uploadedW_ = 0, uploadedH_ = 0;
     std::vector<Point2D> positions_;  // triangle vertices
     std::vector<Color> colors_;       // per-vertex colors
     /// Data-space cell rings per level band (only when hatches set).

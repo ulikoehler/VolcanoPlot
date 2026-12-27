@@ -344,6 +344,54 @@ TEST(ContourRegression, ContourfUniformGridFillsEntireArea) {
     EXPECT_LT(mismatches, 5) << "Uniform grid should produce uniform color in center";
 }
 
+TEST(ContourRegression, ContourfGpuEvalMatchesCpu) {
+    // GPU per-pixel band eval vs CPU marching-squares fill: band
+    // interiors must agree; only sub-cell boundary pixels may differ
+    // (bilinear level sets vs per-cell planar chords).
+    ContourFigure cf(256);
+    // Grid must clear the GPU-eval work threshold (~800k cell·level
+    // units) or prepare() takes the CPU path and there is nothing to
+    // compare. The field is deliberately rough (product of sines) so
+    // bilinear level sets and per-cell planar chords disagree on
+    // boundary pixels — a smooth Gaussian converges to identical
+    // output at this resolution.
+    Grid2D grid;
+    grid.width = grid.height = 400;
+    grid.xRange = {0.0f, 4.0f * 3.14159265f};
+    grid.yRange = {0.0f, 4.0f * 3.14159265f};
+    grid.values.resize(400 * 400);
+    for (uint32_t j = 0; j < 400; ++j)
+        for (uint32_t i = 0; i < 400; ++i) {
+            float x = grid.xRange.min +
+                      float(i) * grid.xRange.span() / 399.0f;
+            float y = grid.yRange.min +
+                      float(j) * grid.yRange.span() / 399.0f;
+            grid.values[j * 400 + i] =
+                std::sin(3.0f * x) * std::cos(2.0f * y) +
+                0.4f * std::sin(7.0f * x + y);
+        }
+    ContourConfig config;
+    config.numLevels = 10;
+    config.cmap = &colormaps::viridis();
+    cf.axes->addPlot(std::make_unique<ContourfPlot>(std::move(grid), config));
+
+    auto imgGpu = cf.render();
+    auto saved = render::OffloadConfig::global().contours;
+    render::OffloadConfig::global().contours = render::OffloadMode::Cpu;
+    auto imgCpu = cf.render();
+    render::OffloadConfig::global().contours = saved;
+
+    size_t diff = 0;
+    for (uint32_t y = 0; y < imgGpu.height(); ++y)
+        for (uint32_t x = 0; x < imgGpu.width(); ++x)
+            if (!imgGpu.get(x, y).approx(imgCpu.get(x, y), 8))
+                ++diff;
+    EXPECT_GT(diff, 0u) << "GPU eval and CPU fill should take different "
+                           "code paths (boundary pixels differ)";
+    EXPECT_LT(diff, imgGpu.width() * imgGpu.height() / 20)
+        << diff << " pixels differ between GPU eval and CPU fill";
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Combined contour + contourf
 // ═══════════════════════════════════════════════════════════════════════════

@@ -16,6 +16,7 @@ set(VOLCANO_RENDER_SOURCES
     ${VOLCANO_ROOT}/src/render/primitives/LineSegmentRenderer.cpp
     ${VOLCANO_ROOT}/src/render/primitives/PieRenderer.cpp
     ${VOLCANO_ROOT}/src/render/primitives/HeatmapRenderer.cpp
+    ${VOLCANO_ROOT}/src/render/primitives/ContourfEvalRenderer.cpp
     ${VOLCANO_ROOT}/src/render/primitives/SurfaceRenderer.cpp
     ${VOLCANO_ROOT}/src/render/primitives/SpineRenderer.cpp
     ${VOLCANO_ROOT}/src/render/primitives/SpineRendererBase.cpp

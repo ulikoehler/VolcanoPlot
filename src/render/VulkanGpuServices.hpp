@@ -11,6 +11,7 @@
 #include <volcano/core/CommandBuffer.hpp>
 #include <volcano/core/DescriptorPool.hpp>
 #include <volcano/core/PipelineCache.hpp>
+#include <volcano/core/ShaderModule.hpp>
 #include <volcano/render/GpuServices.hpp>
 #include <volcano/render/VkCmd.hpp>
 
@@ -68,6 +69,19 @@ public:
     core::DescriptorPool& descPool();
     void setSamples(vk::SampleCountFlagBits s) { samples_ = s; }
 
+    /// Pipeline objects shared by every ContourfEvalRenderer on this
+    /// backend — identical shaders/state for all instances, so they are
+    /// built once here instead of per figure (pipeline creation is the
+    /// dominant fixed cost of the eval path).
+    struct ContourfShared {
+        core::ShaderModule vert, frag;
+        vk::UniqueDescriptorSetLayout descLayout;
+        vk::UniquePipelineLayout pipelineLayout;
+        vk::UniquePipeline pipeline;
+        vk::UniqueSampler sampler;
+    };
+    [[nodiscard]] ContourfShared& contourfShared();
+
     /// Resolve a service buffer token to its VkBuffer (0 → VK_NULL_HANDLE).
     [[nodiscard]] vk::Buffer vkBufferOf(GpuBuf token) const;
     /// Resolve to the owning core::Buffer (nullptr when unknown).
@@ -110,6 +124,8 @@ public:
     std::unique_ptr<primitives::PieRenderer> createPieRenderer() override;
     std::unique_ptr<primitives::HeatmapRenderer>
         createHeatmapRenderer() override;
+    std::unique_ptr<primitives::ContourfEvalRenderer>
+        createContourfEvalRenderer() override;
     std::unique_ptr<primitives::SurfaceRenderer>
         createSurfaceRenderer() override;
     std::unique_ptr<primitives::InstancedPathRenderer>
@@ -155,6 +171,7 @@ private:
 
     std::unique_ptr<core::PipelineCache> pipelineCache_;
     std::unique_ptr<core::DescriptorPool> descPool_;
+    std::optional<ContourfShared> contourfShared_;
 
     // Shared renderers (lazy — created by ensureGraphics()/ensureText())
     std::unique_ptr<primitives::SpineRenderer> spine_;

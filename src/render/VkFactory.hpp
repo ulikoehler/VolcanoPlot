@@ -28,6 +28,7 @@ class GpuLineRenderer;
 class ReduceRenderer;
 class EvalRenderer;
 class KdeEvalRenderer;
+class ContourfEvalRenderer;
 
 std::unique_ptr<SpineRenderer> makeSpineVk(VulkanGpuServices&);
 std::unique_ptr<PointRenderer> makePointVk(VulkanGpuServices&);
@@ -44,6 +45,7 @@ std::unique_ptr<GpuLineRenderer> makeGpuLineVk(VulkanGpuServices&);
 std::unique_ptr<ReduceRenderer> makeReduceVk(VulkanGpuServices&);
 std::unique_ptr<EvalRenderer> makeEvalVk(VulkanGpuServices&);
 std::unique_ptr<KdeEvalRenderer> makeKdeEvalVk(VulkanGpuServices&);
+std::unique_ptr<ContourfEvalRenderer> makeContourfEvalVk(VulkanGpuServices&);
 } // namespace primitives
 
 std::unique_ptr<Grid3DRenderer> makeGrid3DVk(VulkanGpuServices&);

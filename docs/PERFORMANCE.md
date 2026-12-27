@@ -37,7 +37,8 @@ so its numbers track the C++ column closely.)
 | `imshow` `bilinear` etc. | **Agg** over mpl+VP; **native** over both | mpl resamples CPU-side *before* the backend; native GPU-samples |
 | `bar` / `eventplot` / `stem` via mpl | **Agg** (by ~1.1–1.6×) | Per-artist Python cost dominates both backends |
 | `bar` / `eventplot` via native | **native by 13–60×** | No per-element artist objects |
-| `contourf` on dense grids | **Agg** | Native contourf tessellation is CPU-bound (0.2–0.6×) |
+| `contourf` on small/medium grids | **Agg** | CPU marching squares is fine below ~800k cell·level units |
+| `contourf` on dense grids | **native** | Per-pixel GPU band eval (~4–7× over CPU tessellation) |
 | First figure in a process | **Agg** | One-time Vulkan init ~1–2 s, amortized afterwards |
 
 ---
@@ -313,10 +314,16 @@ backend translates matplotlib draw calls into batched GPU operations:
   `interpolation='none'` (or `'nearest'`) to hit the fast path — at high DPI
   the visual difference is small for dense images.
 
-- **`contourf` on dense grids.** The native contour tessellation emits
-  triangles per band per cell on the CPU (row-parallel across up to 8
-  threads for large grids); Agg's scanline filler is still lighter for
-  this geometry. Expect ~2–4× slower — a known optimization target.
+- **`contourf` on dense grids — now GPU-evaluated.** Above ~800k
+  cell·level work units (`width × height × levels`), `ContourfPlot`
+  uploads the scalar field once as an R32F texture and a fragment
+  shader classifies each pixel into its level band — no CPU polygon
+  tessellation at all (~4–7× faster than the old CPU path on the
+  `contourf_400` bench case). Below the threshold, or when `hatches`
+  are set (they need CPU band rings), the row-parallel CPU marching
+  squares path is kept — its fixed cost is lower for small grids.
+  Band edges are true bilinear level sets rather than per-cell planar
+  chords, so boundary pixels can differ sub-cell from the CPU output.
 
 - **`trisurf`/`plot_surface` 3D faces.** mplot3d expands the mesh into a
   `Poly3DCollection` — thousands of individual 3D polygons — and our
@@ -361,8 +368,10 @@ than trusting this table.
 
 ## When native loses
 
-- **`contourf`** (see above — CPU tessellation, row-parallel but still
-  behind Agg's scanline filler, ~0.65×).
+- **`contourf` on small/medium grids** — below the ~800k cell·level
+  threshold the CPU marching-squares path is kept, and Agg's scanline
+  filler remains lighter there (~0.5–0.7×). Dense grids use the GPU
+  per-pixel band evaluator instead (see above).
 - **`hist` on huge inputs**: `np.histogram`-scale binning is already
   C-fast, and our `minmax`/`nth_element` quantiles plus parallel
   counting above 1M samples are only slightly ahead at 10M (~1.18×).
@@ -392,7 +401,7 @@ than trusting this table.
   `matplotlib.use("module://volcanoplot.mpl_backend")` first — zero code
   changes, keeps mpl's layout/ticks/legend machinery. Expect wins on
   scatter/line/mesh-heavy figures; don't expect wins on `bar`-heavy or
-  `contourf`-heavy ones.
+  small-`contourf` figures (dense contourf is GPU-evaluated natively).
 - **New code / batch pipelines / big data?** Use `import volcanoplot`
   directly — fastest path, no mpl overhead, and headless `savefig` is the
   primary use case.
