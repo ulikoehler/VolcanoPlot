@@ -13,6 +13,7 @@ add_executable(volcano_tests ${VOLCANO_TEST_SOURCES}
 target_link_libraries(volcano_tests PRIVATE
     GTest::gtest_main
     volcano_backend volcano_render volcano_plot volcano_text volcano_encode
+    volcano_compute
 )
 
 target_include_directories(volcano_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

@@ -13,7 +13,7 @@ target_include_directories(volcanocapi PUBLIC
     ${VOLCANO_ROOT}/include)
 target_link_libraries(volcanocapi PRIVATE
     volcano_backend volcano_render volcano_plot volcano_text
-    volcano_encode)
+    volcano_encode volcano_compute)
 if(VOLCANO_RUNTIME_SHADER_COMPILE)
     target_link_libraries(volcanocapi PRIVATE ${VOLCANO_SHADERC_LINK})
     target_compile_definitions(volcanocapi PRIVATE

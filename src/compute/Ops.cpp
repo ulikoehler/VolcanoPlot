@@ -1,0 +1,551 @@
+// src/compute/Ops.cpp — data-parallel column transforms.
+//
+// Device ops dispatch GLSL kernels over caller-owned buffers. Span ops
+// stage through host-visible buffers (bounded VRAM) and fall back to
+// the cpu:: references per the context's Backend policy.
+#include <volcano/compute/Ops.hpp>
+
+#include "Kernels.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <vector>
+
+namespace volcano::compute {
+
+namespace {
+
+constexpr uint32_t kThreads = 256;
+
+inline uint32_t groups1D(uint64_t n) {
+    return uint32_t((n + kThreads - 1) / kThreads);
+}
+
+/// GPU reduce fan-out: ~8 elements per thread per workgroup, capped so
+/// the single-workgroup final pass stays trivial.
+inline uint32_t reduceGroups(uint32_t n) {
+    uint64_t g = (uint64_t(n) + kThreads * 8 - 1) / (kThreads * 8);
+    return uint32_t(std::clamp<uint64_t>(g, 1, 1024));
+}
+
+inline bool wantGpu(Context& ctx) {
+    return gpuReady(ctx) && ctx.backend() != Backend::Cpu;
+}
+
+/// Run `gpu`; on failure fall back to `cpu` unless policy is Gpu.
+template <typename G, typename C>
+bool withFallback(Context& ctx, G&& gpu, C&& cpu) {
+    if (!wantGpu(ctx)) { cpu(); return true; }
+    if (gpu()) return true;
+    if (ctx.backend() == Backend::Gpu) return false;
+    cpu();
+    return true;
+}
+
+inline std::span<std::byte> bytesOf(std::span<const float> s) {
+    return {reinterpret_cast<std::byte*>(const_cast<float*>(s.data())),
+            s.size_bytes()};
+}
+inline std::span<std::byte> bytesOf(std::span<float> s) {
+    return {reinterpret_cast<std::byte*>(s.data()), s.size_bytes()};
+}
+inline std::span<std::byte> bytesOf(std::span<const double> s) {
+    return {reinterpret_cast<std::byte*>(const_cast<double*>(s.data())),
+            s.size_bytes()};
+}
+inline std::span<std::byte> bytesOf(std::span<double> s) {
+    return {reinterpret_cast<std::byte*>(s.data()), s.size_bytes()};
+}
+inline std::span<std::byte> bytesOf(std::span<const uint32_t> s) {
+    return {reinterpret_cast<std::byte*>(const_cast<uint32_t*>(s.data())),
+            s.size_bytes()};
+}
+inline std::span<std::byte> bytesOf(std::span<uint32_t> s) {
+    return {reinterpret_cast<std::byte*>(s.data()), s.size_bytes()};
+}
+inline std::span<std::byte> bytesOf(std::span<const int32_t> s) {
+    return {reinterpret_cast<std::byte*>(const_cast<int32_t*>(s.data())),
+            s.size_bytes()};
+}
+inline std::span<std::byte> bytesOf(std::span<int32_t> s) {
+    return {reinterpret_cast<std::byte*>(s.data()), s.size_bytes()};
+}
+
+// ── GPU-side helpers (device buffers) ──────────────────────────────
+
+bool devMedian5F32(Context& ctx, core::Buffer& src, core::Buffer& dst,
+                   uint32_t n) {
+    const Kernel* k = ctx.kernel("median5f32", kernels::median5F32, 2, 4);
+    if (!k) return false;
+    uint32_t pc = n;
+    return ctx.dispatch(*k, {src.handle(), dst.handle()}, &pc, 4,
+                        groups1D(n));
+}
+
+bool devRangeF32(Context& ctx, core::Buffer& src, core::Buffer& dst,
+                 uint32_t n, float lo, float hi, RangeMode mode) {
+    const Kernel* k = ctx.kernel("rangef32", kernels::rangeF32, 2, 16);
+    if (!k) return false;
+    struct { float lo, hi; uint32_t mode, n; } pc{lo, hi,
+        static_cast<uint32_t>(mode), n};
+    return ctx.dispatch(*k, {src.handle(), dst.handle()}, &pc, 16,
+                        groups1D(n));
+}
+
+// Part layouts must match the GLSL structs (std430).
+struct PartF32 { uint32_t count; float sum, mn, mx; };
+struct PartF64 { uint32_t count; uint32_t pad; double sum, mn, mx; };
+static_assert(sizeof(PartF32) == 16);
+static_assert(sizeof(PartF64) == 32);
+
+template <typename Part>
+bool devReduce(Context& ctx, const core::Buffer& src, uint32_t n,
+               const char* keyBlocks, const char* keyFinal,
+               const char* glslBlocks, const char* glslFinal,
+               uint32_t nb, uint32_t pcBytes, ReduceResult& out) {
+    const Kernel* kb = ctx.kernel(keyBlocks, glslBlocks, nb, pcBytes);
+    const Kernel* kf = ctx.kernel(keyFinal, glslFinal, nb, pcBytes);
+    if (!kb || !kf) return false;
+    const uint32_t nw = reduceGroups(n);
+    core::Buffer parts = makeBuffer(ctx, vk::DeviceSize(nw) * sizeof(Part));
+    core::Buffer res = makeBuffer(ctx, sizeof(Part));
+    struct { uint32_t n, p0, p1, p2; } pcb{n, 0, 0, 0};
+    if (!ctx.dispatch(*kb, {src.handle(), parts.handle()}, &pcb, 16, nw))
+        return false;
+    struct { uint32_t np, p0, p1, p2; } pcf{nw, 0, 0, 0};
+    if (!ctx.dispatch(*kf, {parts.handle(), res.handle()}, &pcf, 16, 1))
+        return false;
+    std::vector<std::byte> raw(sizeof(Part));
+    if (!download(ctx, res, raw)) return false;
+    const Part* p = reinterpret_cast<const Part*>(raw.data());
+    out.count = p->count;
+    out.sum = double(p->sum);
+    out.min = p->count ? double(p->mn)
+                       : std::numeric_limits<double>::infinity();
+    out.max = p->count ? double(p->mx)
+                       : -std::numeric_limits<double>::infinity();
+    return true;
+}
+
+bool devScanU32(Context& ctx, core::Buffer& src, core::Buffer& dst,
+                uint32_t n) {
+    const uint32_t nb = groups1D(n);
+    const Kernel* k1 = ctx.kernel("scanu32b", kernels::scanBlocksU32, 3, 16);
+    const Kernel* k2 = ctx.kernel("scanu32o", kernels::scanOffsetsU32, 3, 16);
+    const Kernel* k3 = ctx.kernel("scanu32a", kernels::scanApplyU32, 2, 16);
+    if (!k1 || !k2 || !k3) return false;
+    core::Buffer sums = makeBuffer(ctx, vk::DeviceSize(nb) * 4);
+    core::Buffer offs = makeBuffer(ctx, vk::DeviceSize(nb) * 4);
+    core::Buffer tot = makeBuffer(ctx, 16);
+    struct { uint32_t n, p0, p1, p2; } pc{n, 0, 0, 0};
+    if (!ctx.dispatch(*k1, {src.handle(), dst.handle(), sums.handle()},
+                      &pc, 16, nb)) return false;
+    struct { uint32_t nb2, p0, p1, p2; } pc2{nb, 0, 0, 0};
+    if (!ctx.dispatch(*k2, {sums.handle(), offs.handle(), tot.handle()},
+                      &pc2, 16, 1)) return false;
+    return ctx.dispatch(*k3, {dst.handle(), offs.handle()}, &pc, 16, nb);
+}
+
+bool devScanF64(Context& ctx, core::Buffer& src, core::Buffer& dst,
+                uint32_t n) {
+    const uint32_t nb = groups1D(n);
+    const Kernel* k1 = ctx.kernel("scanf64b", kernels::scanBlocksF64, 3, 16);
+    const Kernel* k2 = ctx.kernel("scanf64o", kernels::scanOffsetsF64, 3, 16);
+    const Kernel* k3 = ctx.kernel("scanf64a", kernels::scanApplyF64, 2, 16);
+    if (!k1 || !k2 || !k3) return false;
+    core::Buffer sums = makeBuffer(ctx, vk::DeviceSize(nb) * 8);
+    core::Buffer offs = makeBuffer(ctx, vk::DeviceSize(nb) * 8);
+    core::Buffer tot = makeBuffer(ctx, 16);
+    struct { uint32_t n, p0, p1, p2; } pc{n, 0, 0, 0};
+    if (!ctx.dispatch(*k1, {src.handle(), dst.handle(), sums.handle()},
+                      &pc, 16, nb)) return false;
+    struct { uint32_t nb2, p0, p1, p2; } pc2{nb, 0, 0, 0};
+    if (!ctx.dispatch(*k2, {sums.handle(), offs.handle(), tot.handle()},
+                      &pc2, 16, 1)) return false;
+    return ctx.dispatch(*k3, {dst.handle(), offs.handle()}, &pc, 16, nb);
+}
+
+bool devCompactOffsets(Context& ctx, core::Buffer& mask, uint32_t n,
+                       core::Buffer& offsetsOut,
+                       core::Buffer* totalsOut = nullptr) {
+    const uint32_t nb = groups1D(n);
+    const Kernel* k1 = ctx.kernel("scanmask", kernels::scanBlocksMaskU32, 3, 16);
+    const Kernel* k2 = ctx.kernel("scanu32o", kernels::scanOffsetsU32, 3, 16);
+    const Kernel* k3 = ctx.kernel("compactoff", kernels::compactOffsets, 5, 16);
+    if (!k1 || !k2 || !k3) return false;
+    if (offsetsOut.handle() == VK_NULL_HANDLE)
+        offsetsOut = makeBuffer(ctx, vk::DeviceSize(n + 1) * 4);
+    core::Buffer scanned = makeBuffer(ctx, vk::DeviceSize(n) * 4);
+    core::Buffer sums = makeBuffer(ctx, vk::DeviceSize(nb) * 4);
+    core::Buffer bexcl = makeBuffer(ctx, vk::DeviceSize(nb) * 4);
+    core::Buffer totLocal;
+    core::Buffer* tot = totalsOut;
+    if (!tot || tot->handle() == VK_NULL_HANDLE) {
+        totLocal = makeBuffer(ctx, 16);
+        tot = &totLocal;
+    }
+    struct { uint32_t n, p0, p1, p2; } pc{n, 0, 0, 0};
+    if (!ctx.dispatch(*k1, {mask.handle(), scanned.handle(),
+                            sums.handle()}, &pc, 16, nb)) return false;
+    struct { uint32_t nb2, p0, p1, p2; } pc2{nb, 0, 0, 0};
+    if (!ctx.dispatch(*k2, {sums.handle(), bexcl.handle(), tot->handle()},
+                      &pc2, 16, 1)) return false;
+    return ctx.dispatch(*k3, {mask.handle(), scanned.handle(),
+                              bexcl.handle(), tot->handle(),
+                              offsetsOut.handle()}, &pc, 16,
+                        groups1D(n + 1));
+}
+
+template <typename T>
+bool devCompactApply(Context& ctx, const core::Buffer& src,
+                     core::Buffer& dst, const core::Buffer& mask,
+                     const core::Buffer& offsets, uint32_t n,
+                     const char* key, const char* glsl) {
+    const Kernel* k = ctx.kernel(key, glsl, 4, 16);
+    if (!k) return false;
+    struct { uint32_t n, p0, p1, p2; } pc{n, 0, 0, 0};
+    return ctx.dispatch(*k, {mask.handle(), offsets.handle(),
+                             src.handle(), dst.handle()},
+                        &pc, 16, groups1D(n));
+}
+
+bool devSearchK(Context& ctx, const core::Buffer& xs, uint32_t n,
+                const core::Buffer& qs, uint32_t m, uint32_t side,
+                core::Buffer& outI32, const char* key,
+                const char* glsl) {
+    const Kernel* k = ctx.kernel(key, glsl, 3, 16);
+    if (!k) return false;
+    struct { uint32_t n, m, sd, pad; } pc{n, m, side, 0};
+    return ctx.dispatch(*k, {xs.handle(), qs.handle(), outI32.handle()},
+                        &pc, 16, groups1D(m));
+}
+
+bool devSearchSortedF64(Context& ctx, const core::Buffer& xs, uint32_t n,
+                        const core::Buffer& qs, uint32_t m,
+                        uint32_t side, core::Buffer& outI32) {
+    return devSearchK(ctx, xs, n, qs, m, side, outI32, "searchf64",
+                      kernels::searchSortedF64);
+}
+
+bool devNearestF64(Context& ctx, const core::Buffer& xs, uint32_t n,
+                   const core::Buffer& qs, uint32_t m,
+                   core::Buffer& outI32) {
+    return devSearchK(ctx, xs, n, qs, m, 0, outI32, "nearestf64",
+                      kernels::nearestF64);
+}
+
+// ── span-path staging helpers ──────────────────────────────────────
+
+template <typename T>
+core::Buffer stageIn(Context& ctx, std::span<const T> in) {
+    core::Buffer b = makeBuffer(ctx, in.size_bytes(),
+                                /*hostVisible=*/true);
+    upload(ctx, b, bytesOf(in));
+    return b;
+}
+
+template <typename T>
+core::Buffer stageOut(Context& ctx, size_t n) {
+    return makeBuffer(ctx, vk::DeviceSize(n) * sizeof(T),
+                      /*hostVisible=*/true, /*hostCached=*/true);
+}
+
+template <typename T>
+bool pullOut(Context& ctx, core::Buffer& b, std::span<T> out) {
+    return download(ctx, b, bytesOf(out));
+}
+
+} // namespace
+
+// ── Device-resident ops ────────────────────────────────────────────
+
+bool median5F32(Context& ctx, core::Buffer& src, core::Buffer& dst,
+                uint32_t n) {
+    if (n == 0) return true;
+    return devMedian5F32(ctx, src, dst, n);
+}
+
+bool rangeOpF32(Context& ctx, core::Buffer& src, core::Buffer& dst,
+                uint32_t n, float lo, float hi, RangeMode mode) {
+    if (n == 0) return true;
+    return devRangeF32(ctx, src, dst, n, lo, hi, mode);
+}
+
+bool reduceF32(Context& ctx, const core::Buffer& src, uint32_t n,
+               ReduceResult& out) {
+    if (n == 0) {
+        out = {};
+        out.min = std::numeric_limits<double>::infinity();
+        out.max = -std::numeric_limits<double>::infinity();
+        return true;
+    }
+    return devReduce<PartF32>(ctx, src, n, "redf32b", "redf32f",
+        kernels::reduceBlocksF32, kernels::reduceFinalF32, 2, 16, out);
+}
+
+bool reduceF64(Context& ctx, const core::Buffer& src, uint32_t n,
+               ReduceResult& out) {
+    if (n == 0) {
+        out = {};
+        out.min = std::numeric_limits<double>::infinity();
+        out.max = -std::numeric_limits<double>::infinity();
+        return true;
+    }
+    return devReduce<PartF64>(ctx, src, n, "redf64b", "redf64f",
+        kernels::reduceBlocksF64, kernels::reduceFinalF64, 2, 16, out);
+}
+
+bool scanU32(Context& ctx, core::Buffer& src, core::Buffer& dst,
+             uint32_t n) {
+    if (n == 0) return true;
+    return devScanU32(ctx, src, dst, n);
+}
+
+bool scanF64(Context& ctx, core::Buffer& src, core::Buffer& dst,
+             uint32_t n) {
+    if (n == 0) return true;
+    return devScanF64(ctx, src, dst, n);
+}
+
+bool compactOffsets(Context& ctx, core::Buffer& mask, uint32_t n,
+                    core::Buffer& offsetsOut) {
+    if (n == 0) return true;
+    if (!ctx.valid()) return false;
+    return devCompactOffsets(ctx, mask, n, offsetsOut);
+}
+
+bool compactApplyF32(Context& ctx, const core::Buffer& src,
+                     core::Buffer& dst, const core::Buffer& mask,
+                     const core::Buffer& offsets, uint32_t n) {
+    if (n == 0) return true;
+    return devCompactApply<float>(ctx, src, dst, mask, offsets, n,
+        "cappf32", kernels::compactApplyF32);
+}
+
+bool compactApplyF64(Context& ctx, const core::Buffer& src,
+                     core::Buffer& dst, const core::Buffer& mask,
+                     const core::Buffer& offsets, uint32_t n) {
+    if (n == 0) return true;
+    return devCompactApply<double>(ctx, src, dst, mask, offsets, n,
+        "cappf64", kernels::compactApplyF64);
+}
+
+bool searchSortedF64(Context& ctx, const core::Buffer& xs, uint32_t n,
+                     const core::Buffer& qs, uint32_t m,
+                     uint32_t side, core::Buffer& outI32) {
+    if (m == 0) return true;
+    return devSearchSortedF64(ctx, xs, n, qs, m, side, outI32);
+}
+
+bool nearestF64(Context& ctx, const core::Buffer& xs, uint32_t n,
+                const core::Buffer& qs, uint32_t m,
+                core::Buffer& outI32) {
+    if (m == 0) return true;
+    return devNearestF64(ctx, xs, n, qs, m, outI32);
+}
+
+// ── Span convenience ops ───────────────────────────────────────────
+
+bool median5(Context& ctx, std::span<const float> in,
+             std::span<float> out) {
+    if (in.size() != out.size() || in.size() > UINT32_MAX) return false;
+    const uint32_t n = uint32_t(in.size());
+    if (n == 0) return true;
+    return withFallback(ctx,
+        [&] {
+            core::Buffer src = stageIn(ctx, in);
+            core::Buffer dst = stageOut<float>(ctx, n);
+            return devMedian5F32(ctx, src, dst, n) &&
+                   pullOut(ctx, dst, out);
+        },
+        [&] { cpu::median5(in, out); });
+}
+
+bool rangeOp(Context& ctx, std::span<const float> in,
+             std::span<float> out, float lo, float hi, RangeMode mode) {
+    if (in.size() != out.size() || in.size() > UINT32_MAX) return false;
+    const uint32_t n = uint32_t(in.size());
+    if (n == 0) return true;
+    return withFallback(ctx,
+        [&] {
+            core::Buffer src = stageIn(ctx, in);
+            core::Buffer dst = stageOut<float>(ctx, n);
+            return devRangeF32(ctx, src, dst, n, lo, hi, mode) &&
+                   pullOut(ctx, dst, out);
+        },
+        [&] { cpu::rangeOp(in, out, lo, hi, mode); });
+}
+
+bool reduce(Context& ctx, std::span<const float> in, ReduceResult& out) {
+    if (in.size() > UINT32_MAX) return false;
+    const uint32_t n = uint32_t(in.size());
+    return withFallback(ctx,
+        [&] {
+            core::Buffer src = stageIn(ctx, in);
+            return reduceF32(ctx, src, n, out);
+        },
+        [&] { out = cpu::reduce(in); });
+}
+
+bool reduce(Context& ctx, std::span<const double> in, ReduceResult& out) {
+    if (in.size() > UINT32_MAX) return false;
+    const uint32_t n = uint32_t(in.size());
+    return withFallback(ctx,
+        [&] {
+            core::Buffer src = stageIn(ctx, in);
+            return reduceF64(ctx, src, n, out);
+        },
+        [&] { out = cpu::reduce(in); });
+}
+
+bool scanU32(Context& ctx, std::span<const uint32_t> in,
+             std::span<uint32_t> out) {
+    if (in.size() != out.size() || in.size() > UINT32_MAX) return false;
+    const uint32_t n = uint32_t(in.size());
+    if (n == 0) return true;
+    return withFallback(ctx,
+        [&] {
+            core::Buffer src = stageIn(ctx, in);
+            core::Buffer dst = stageOut<uint32_t>(ctx, n);
+            return devScanU32(ctx, src, dst, n) &&
+                   pullOut(ctx, dst, out);
+        },
+        [&] { cpu::scanU32(in, out); });
+}
+
+bool scanF64(Context& ctx, std::span<const double> in,
+             std::span<double> out) {
+    if (in.size() != out.size() || in.size() > UINT32_MAX) return false;
+    const uint32_t n = uint32_t(in.size());
+    if (n == 0) return true;
+    return withFallback(ctx,
+        [&] {
+            core::Buffer src = stageIn(ctx, in);
+            core::Buffer dst = stageOut<double>(ctx, n);
+            return devScanF64(ctx, src, dst, n) &&
+                   pullOut(ctx, dst, out);
+        },
+        [&] { cpu::scanF64(in, out); });
+}
+
+template <typename T>
+bool compactColsImpl(
+        Context& ctx, std::span<const uint32_t> mask,
+        std::span<const std::span<const T>> colsIn,
+        std::span<std::span<T>> colsOut, uint32_t& keptOut,
+        bool (*apply)(Context&, const core::Buffer&, core::Buffer&,
+                      const core::Buffer&, const core::Buffer&, uint32_t),
+        void (*cpuApply)(std::span<const T>, std::span<T>,
+                         std::span<const uint32_t>,
+                         std::span<const uint32_t>)) {
+    if (colsIn.size() != colsOut.size() || mask.size() > UINT32_MAX)
+        return false;
+    for (size_t c = 0; c < colsIn.size(); ++c)
+        if (colsIn[c].size() != mask.size() ||
+            colsOut[c].size() < mask.size()) return false;
+    const uint32_t n = uint32_t(mask.size());
+    if (n == 0) { keptOut = 0; return true; }
+    return withFallback(ctx,
+        [&] {
+            core::Buffer m = stageIn(ctx, mask);
+            core::Buffer offs;                    // device-local scratch
+            core::Buffer tots = stageOut<uint32_t>(ctx, 4);
+            if (!devCompactOffsets(ctx, m, n, offs, &tots)) return false;
+            tots.invalidate();
+            keptOut = static_cast<const uint32_t*>(tots.mappedData())[0];
+            if (keptOut == 0) return true;
+            for (size_t c = 0; c < colsIn.size(); ++c) {
+                core::Buffer src = stageIn(ctx, colsIn[c]);
+                core::Buffer dst = stageOut<T>(ctx, keptOut);
+                if (!apply(ctx, src, dst, m, offs, n)) return false;
+                if (!pullOut(ctx, dst, colsOut[c].first(keptOut)))
+                    return false;
+            }
+            return true;
+        },
+        [&] {
+            std::vector<uint32_t> offs(n + 1);
+            keptOut = cpu::compactOffsets(mask, offs);
+            for (size_t c = 0; c < colsIn.size(); ++c)
+                cpuApply(colsIn[c], colsOut[c], mask, offs);
+        });
+}
+
+bool compactF32(Context& ctx, std::span<const uint32_t> mask,
+                std::span<const std::span<const float>> colsIn,
+                std::span<std::span<float>> colsOut, uint32_t& keptOut) {
+    return compactColsImpl<float>(ctx, mask, colsIn, colsOut, keptOut,
+        [](Context& c, const core::Buffer& s, core::Buffer& d,
+           const core::Buffer& m, const core::Buffer& o, uint32_t n) {
+            return compactApplyF32(c, s, d, m, o, n);
+        },
+        [](std::span<const float> a, std::span<float> b,
+           std::span<const uint32_t> msk, std::span<const uint32_t> offs) {
+            cpu::compactApply(a, b, msk, offs);
+        });
+}
+
+bool compactF64(Context& ctx, std::span<const uint32_t> mask,
+                std::span<const std::span<const double>> colsIn,
+                std::span<std::span<double>> colsOut, uint32_t& keptOut) {
+    return compactColsImpl<double>(ctx, mask, colsIn, colsOut, keptOut,
+        [](Context& c, const core::Buffer& s, core::Buffer& d,
+           const core::Buffer& m, const core::Buffer& o, uint32_t n) {
+            return compactApplyF64(c, s, d, m, o, n);
+        },
+        [](std::span<const double> a, std::span<double> b,
+           std::span<const uint32_t> msk, std::span<const uint32_t> offs) {
+            cpu::compactApply(a, b, msk, offs);
+        });
+}
+
+namespace {
+
+bool searchImpl(Context& ctx, std::span<const double> xs,
+                std::span<const double> qs, uint32_t side,
+                std::span<int32_t> outIdx, uint32_t devSide) {
+    if (outIdx.size() < qs.size() || xs.size() > UINT32_MAX ||
+        qs.size() > UINT32_MAX) return false;
+    const uint32_t n = uint32_t(xs.size());
+    const uint32_t m = uint32_t(qs.size());
+    if (m == 0) return true;
+    return withFallback(ctx,
+        [&] {
+            core::Buffer xsb = stageIn(ctx, xs);
+            core::Buffer qsb = stageIn(ctx, qs);
+            core::Buffer outb = stageOut<int32_t>(ctx, m);
+            return devSearchSortedF64(ctx, xsb, n, qsb, m, devSide, outb) &&
+                   pullOut(ctx, outb, outIdx.first(m));
+        },
+        [&] { cpu::searchSorted(xs, qs, side, outIdx.first(m)); });
+}
+
+} // namespace
+
+bool searchSorted(Context& ctx, std::span<const double> xs,
+                  std::span<const double> qs, uint32_t side,
+                  std::span<int32_t> outIdx) {
+    return searchImpl(ctx, xs, qs, side, outIdx, side == 0 ? 0u : 1u);
+}
+
+bool nearest(Context& ctx, std::span<const double> xs,
+             std::span<const double> qs, std::span<int32_t> outIdx) {
+    if (outIdx.size() < qs.size() || xs.size() > UINT32_MAX ||
+        qs.size() > UINT32_MAX) return false;
+    const uint32_t n = uint32_t(xs.size());
+    const uint32_t m = uint32_t(qs.size());
+    if (m == 0) return true;
+    return withFallback(ctx,
+        [&] {
+            core::Buffer xsb = stageIn(ctx, xs);
+            core::Buffer qsb = stageIn(ctx, qs);
+            core::Buffer outb = stageOut<int32_t>(ctx, m);
+            return devNearestF64(ctx, xsb, n, qsb, m, outb) &&
+                   pullOut(ctx, outb, outIdx.first(m));
+        },
+        [&] { cpu::nearest(xs, qs, outIdx.first(m)); });
+}
+
+} // namespace volcano::compute

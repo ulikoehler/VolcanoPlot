@@ -15,7 +15,7 @@ vk::BufferUsageFlags usageToFlags(BufferUsage u) {
         case BufferUsage::Vertex:        return vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eTransferDst;
         case BufferUsage::VertexStorage: return vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
         case BufferUsage::Index:    return vk::BufferUsageFlagBits::eIndexBuffer  | vk::BufferUsageFlagBits::eTransferDst;
-        case BufferUsage::Storage:  return vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
+        case BufferUsage::Storage:  return vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc;
         case BufferUsage::Uniform:  return vk::BufferUsageFlagBits::eUniformBuffer;
         case BufferUsage::Staging:  return vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst;
         case BufferUsage::Indirect: return vk::BufferUsageFlagBits::eIndirectBuffer | vk::BufferUsageFlagBits::eTransferDst;

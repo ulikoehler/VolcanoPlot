@@ -37,4 +37,5 @@ void register_pyplot(py::module_& m);
 void register_artist_api(py::module_& m);
 void register_submodules_b(py::module_& m);
 void register_misc(py::module_& m);
+void register_compute(py::module_& m);
 } // namespace vpbind

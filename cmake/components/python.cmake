@@ -30,6 +30,7 @@ pybind11_add_module(volcanoplot
     ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/collections_mod.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/colorbar_class.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/colorbar_submod.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/compute.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/colors.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/containers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/contour.cpp
@@ -61,6 +62,7 @@ pybind11_add_module(volcanoplot
 
 target_link_libraries(volcanoplot PRIVATE
     volcano_backend volcano_render volcano_plot volcano_text volcano_encode
+    volcano_compute
 )
 
 set_target_properties(volcanoplot PROPERTIES

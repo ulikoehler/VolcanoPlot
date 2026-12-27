@@ -60,8 +60,9 @@ already dependencies of `libvolcanocapi.so`'s link interface.
 
 ## Scope notes
 
-- **Compute kernels** (median/mask/reduction/scan, issue #10) are not
-  exposed yet — the ABI grows entry points as that layer lands; the
-  version pair guards compatibility.
+- **Compute kernels** (median/mask/reduction/scan/compact/searchsorted,
+  issue #10) are exposed: `vp_compute_*` span ops (host arrays with CPU
+  fallback), `vp_cbuf_*` device buffers, and `vp_cop_*` device-resident
+  ops. See `docs/COMPUTE.md`.
 - Plot coverage starts with line/scatter; additional `vp_plot_*`
   entry points follow the pybind surface as needed.

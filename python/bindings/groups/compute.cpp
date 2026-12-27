@@ -1,0 +1,242 @@
+// python/bindings/groups/compute.cpp — volcanoplot.compute submodule
+//
+// GPU compute kernels for data-parallel column transforms, with CPU
+// fallback per the offload policy ($VOLCANO_COMPUTE or set_backend).
+// NaN is the missing-value marker throughout.
+#include "../common.hpp"
+
+#include <volcano/compute/Context.hpp>
+#include <volcano/compute/Ops.hpp>
+
+namespace vpbind {
+namespace {
+
+using volcano::compute::Backend;
+using volcano::compute::Context;
+using volcano::compute::RangeMode;
+
+std::shared_ptr<Context> g_ctx;
+
+Context* ctx() {
+    if (!g_ctx) g_ctx = Context::shared();
+    return g_ctx.get();
+}
+
+/// Run a span op on the shared context; returns false when the op
+/// declined (bad sizes / gpu-only failure).
+template <typename F>
+bool runOp(F&& f) {
+    auto* c = ctx();
+    if (!c) return false;
+    try { return f(*c); } catch (...) { return false; }
+}
+
+template <typename T>
+py::array_t<T> asArray1D(py::array_t<T>& a, const char* name) {
+    if (a.ndim() != 1)
+        throw py::value_error(std::string(name) + " must be 1-D");
+    return a;
+}
+
+struct ReduceOut {
+    double count, sum, mn, mx;
+};
+
+template <typename T>
+ReduceOut doReduce(std::span<const T> in) {
+    volcano::compute::ReduceResult r{};
+    auto* c = ctx();
+    bool ok = c && runOp([&](Context& cc) {
+        return volcano::compute::reduce(cc, in, r); });
+    if (!ok) r = volcano::compute::cpu::reduce(in);
+    return {r.count, r.sum, r.min, r.max};
+}
+
+} // namespace
+
+void register_compute(py::module_& m) {
+    auto c = m.def_submodule("compute",
+        "GPU compute kernels (median-5, range blank/clamp, reductions, "
+        "scan, mask+compact, searchsorted/nearest, crc64). CPU fallback "
+        "per offload policy; NaN marks missing values.");
+
+    c.def("gpu_available", [] {
+        auto* x = ctx();
+        return x && x->valid() && x->backend() != Backend::Cpu;
+    }, "True when a Vulkan device with compute is usable.");
+
+    c.def("set_backend", [](const std::string& s) {
+        Backend b = Backend::Auto;
+        if (s == "gpu") b = Backend::Gpu;
+        else if (s == "cpu") b = Backend::Cpu;
+        else if (s != "auto")
+            throw py::value_error("backend must be auto|gpu|cpu");
+        if (auto* x = ctx()) { x->setBackend(b); return; }
+        // No GPU context: Cpu is satisfiable, others degrade to auto.
+        if (b == Backend::Gpu)
+            throw std::runtime_error("no Vulkan device available");
+    }, py::arg("backend") = "auto");
+
+    c.def("median5", [](py::array_t<float> in) {
+        auto a = asArray1D(in, "in");
+        const size_t n = a.size();
+        py::array_t<float> out(n);
+        std::span<const float> is(a.data(), n);
+        std::span<float> os(out.mutable_data(), n);
+        bool ok = runOp([&](Context& cc) {
+            return volcano::compute::median5(cc, is, os); });
+        if (!ok) volcano::compute::cpu::median5(is, os);
+        return out;
+    }, py::arg("in"),
+    "5-point median despike (reflect edges, NaN-last). Returns f32 array.");
+
+    c.def("range_op", [](py::array_t<float> in, double lo, double hi,
+                         const std::string& mode) {
+        auto a = asArray1D(in, "in");
+        const size_t n = a.size();
+        RangeMode rm = RangeMode::Blank;
+        if (mode == "clamp") rm = RangeMode::Clamp;
+        else if (mode != "blank")
+            throw py::value_error("mode must be blank|clamp");
+        py::array_t<float> out(n);
+        std::span<const float> is(a.data(), n);
+        std::span<float> os(out.mutable_data(), n);
+        bool ok = runOp([&](Context& cc) {
+            return volcano::compute::rangeOp(cc, is, os,
+                                             float(lo), float(hi), rm); });
+        if (!ok) volcano::compute::cpu::rangeOp(is, os,
+                                                float(lo), float(hi), rm);
+        return out;
+    }, py::arg("in"), py::arg("lo"), py::arg("hi"),
+    py::arg("mode") = "blank",
+    "Blank (out-of-range→NaN) or clamp f32 values to [lo,hi].");
+
+    c.def("reduce_f32", [](py::array_t<float> in) {
+        auto a = asArray1D(in, "in");
+        ReduceOut r = doReduce<float>(
+            std::span<const float>(a.data(), a.size()));
+        return py::make_tuple(r.count, r.sum, r.mn, r.mx);
+    }, py::arg("in"),
+    "(count, sum, min, max) over non-NaN f32 values; empty→min=+inf.");
+
+    c.def("reduce_f64", [](py::array_t<double> in) {
+        auto a = asArray1D(in, "in");
+        ReduceOut r = doReduce<double>(
+            std::span<const double>(a.data(), a.size()));
+        return py::make_tuple(r.count, r.sum, r.mn, r.mx);
+    }, py::arg("in"),
+    "(count, sum, min, max) over non-NaN f64 values; empty→min=+inf.");
+
+    c.def("scan_u32", [](py::array_t<uint32_t> in) {
+        auto a = asArray1D(in, "in");
+        const size_t n = a.size();
+        py::array_t<uint32_t> out(n);
+        std::span<const uint32_t> is(a.data(), n);
+        std::span<uint32_t> os(out.mutable_data(), n);
+        bool ok = runOp([&](Context& cc) {
+            return volcano::compute::scanU32(cc, is, os); });
+        if (!ok) volcano::compute::cpu::scanU32(is, os);
+        return out;
+    }, py::arg("in"), "Inclusive u32 prefix scan.");
+
+    c.def("scan_f64", [](py::array_t<double> in) {
+        auto a = asArray1D(in, "in");
+        const size_t n = a.size();
+        py::array_t<double> out(n);
+        std::span<const double> is(a.data(), n);
+        std::span<double> os(out.mutable_data(), n);
+        bool ok = runOp([&](Context& cc) {
+            return volcano::compute::scanF64(cc, is, os); });
+        if (!ok) volcano::compute::cpu::scanF64(is, os);
+        return out;
+    }, py::arg("in"), "Inclusive f64 prefix scan.");
+
+    c.def("compact", [](py::array_t<uint32_t> mask,
+                        std::vector<py::array_t<double>> cols) {
+        auto m = asArray1D(mask, "mask");
+        const size_t n = m.size();
+        if (cols.empty())
+            throw py::value_error("at least one column required");
+        std::vector<std::span<const double>> inS;
+        std::vector<std::span<double>> outS;
+        std::vector<py::array_t<double>> outs;
+        inS.reserve(cols.size());
+        for (auto& col : cols) {
+            auto a = asArray1D(col, "cols");
+            if (a.size() != n)
+                throw py::value_error("all columns must match mask size");
+            py::array_t<double> o(n);
+            inS.emplace_back(a.data(), n);
+            outS.emplace_back(o.mutable_data(), n);
+            outs.push_back(std::move(o));
+        }
+        uint32_t kept = 0;
+        std::span<const uint32_t> ms(m.data(), n);
+        bool ok = runOp([&](Context& cc) {
+            return volcano::compute::compactF64(cc, ms, inS, outS, kept); });
+        if (!ok) {
+            std::vector<uint32_t> offs(n + 1);
+            kept = volcano::compute::cpu::compactOffsets(ms, offs);
+            for (size_t j = 0; j < cols.size(); ++j)
+                volcano::compute::cpu::compactApply(
+                    inS[j], outS[j], ms, offs);
+        }
+        py::list res;
+        for (size_t j = 0; j < outs.size(); ++j) {
+            // Return only the kept prefix.
+            py::array_t<double> trimmed(kept);
+            std::memcpy(trimmed.mutable_data(), outs[j].data(),
+                        kept * sizeof(double));
+            res.append(std::move(trimmed));
+        }
+        return py::make_tuple(kept, res);
+    }, py::arg("mask"), py::arg("cols"),
+    "Compact SoA f64 columns by mask (nonzero=keep). Returns "
+    "(kept, [col0, col1, ...]) with each column trimmed to `kept`.");
+
+    c.def("searchsorted_f64", [](py::array_t<double> xs,
+                                 py::array_t<double> qs, int side) {
+        auto x = asArray1D(xs, "xs");
+        auto q = asArray1D(qs, "qs");
+        const size_t nx = x.size(), m = q.size();
+        py::array_t<int32_t> out(m);
+        std::span<const double> xs_(x.data(), nx);
+        std::span<const double> qs_(q.data(), m);
+        std::span<int32_t> os(out.mutable_data(), m);
+        uint32_t s = side == 0 ? 0u : 1u;
+        bool ok = runOp([&](Context& cc) {
+            return volcano::compute::searchSorted(cc, xs_, qs_, s, os); });
+        if (!ok) volcano::compute::cpu::searchSorted(xs_, qs_, s, os);
+        return out;
+    }, py::arg("xs"), py::arg("qs"), py::arg("side") = 0,
+    "Indices into sorted xs for each query. side: 0=left, 1=right.");
+
+    c.def("nearest_f64", [](py::array_t<double> xs,
+                            py::array_t<double> qs) {
+        auto x = asArray1D(xs, "xs");
+        auto q = asArray1D(qs, "qs");
+        const size_t nx = x.size(), m = q.size();
+        py::array_t<int32_t> out(m);
+        std::span<const double> xs_(x.data(), nx);
+        std::span<const double> qs_(q.data(), m);
+        std::span<int32_t> os(out.mutable_data(), m);
+        bool ok = runOp([&](Context& cc) {
+            return volcano::compute::nearest(cc, xs_, qs_, os); });
+        if (!ok) volcano::compute::cpu::nearest(xs_, qs_, os);
+        return out;
+    }, py::arg("xs"), py::arg("qs"),
+    "Index of nearest xs element per query (-1 when xs empty).");
+
+    c.def("crc64", [](py::bytes b) {
+        char* buf = nullptr;
+        Py_ssize_t len = 0;
+        PyBytes_AsStringAndSize(b.ptr(), &buf, &len);
+        return volcano::compute::crc64(
+            std::span<const std::byte>(
+                reinterpret_cast<const std::byte*>(buf),
+                size_t(len)));
+    }, py::arg("data"),
+    "CRC-64/XZ over bytes (host-side). Returns int.");
+}
+
+} // namespace vpbind

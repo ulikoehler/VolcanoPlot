@@ -18,9 +18,19 @@
 //     duration only; the library copies what it keeps.
 //
 // COMPUTE KERNELS
-//   The GPU compute-kernel layer (median/mask/reduction/scan/…) is a
-//   separate workstream (see GitHub issue #10); it is not exposed here
-//   yet. This ABI currently covers headless rendering only.
+//   Data-parallel column transforms (median-5 despike, range
+//   blank/clamp, non-NaN reductions, mask+compact, inclusive scan,
+//   searchsorted/nearest on sorted f64 keys, CRC-64). Two layers:
+//     * vp_compute_* span ops take host pointers, run on the GPU when
+//       available, and fall back to the CPU per the offload policy
+//       (vp_compute_set_backend: 0=auto, 1=gpu-only, 2=cpu-only;
+//       default from $VOLCANO_COMPUTE).
+//     * vp_cbuf_* + vp_cop_* device ops keep columns resident on the
+//       GPU across calls — the fast path for multi-kernel pipelines.
+//   Element counts must be < 2^32. NaN is the missing-value marker
+//   (see docs/COMPUTE.md for exact semantics).
+
+
 #pragma once
 
 #include <stddef.h>
@@ -35,6 +45,7 @@ extern "C" {
 
 typedef struct vp_context vp_context;
 typedef struct vp_figure vp_figure;
+typedef struct vp_cbuf vp_cbuf;
 
 typedef enum vp_result {
     VP_OK = 0,
@@ -92,6 +103,103 @@ vp_result vp_render_rgba(vp_figure* fig,
                          uint8_t** out, size_t out_size,
                          uint32_t* w, uint32_t* h);
 void vp_free_buffer(uint8_t* buf);
+
+/// GPU compute usable on this context's device? (*out = 0/1)
+vp_result vp_compute_available(vp_context* ctx, int* out);
+/// Offload policy: backend 0=auto 1=gpu 2=cpu. Returns previous.
+vp_result vp_compute_set_backend(vp_context* ctx, int backend, int* prev);
+vp_result vp_compute_backend(vp_context* ctx, int* out);
+
+/// Device buffer (opaque). `device_local`=1 keeps it in VRAM
+/// (fastest for repeated kernels); 0 stages through host-visible
+/// memory (bounded VRAM). Buffers belong to the context.
+vp_result vp_cbuf_create(vp_context* ctx, size_t bytes, int device_local,
+                         vp_cbuf** out);
+vp_result vp_cbuf_write(vp_context* ctx, vp_cbuf* buf, size_t offset,
+                        const void* src, size_t bytes);
+vp_result vp_cbuf_read(vp_context* ctx, vp_cbuf* buf, size_t offset,
+                       void* dst, size_t bytes);
+void vp_cbuf_destroy(vp_context* ctx, vp_cbuf* buf);
+
+/// ── Span ops (host arrays; CPU fallback per policy) ──────────────
+/// in/out must have n elements. Return VP_ERR_INVALID_ARG on bad args.
+vp_result vp_compute_median5(vp_context* ctx,
+                             const float* in, float* out, size_t n);
+/// mode: 0=blank (out-of-range→NaN), 1=clamp to [lo,hi].
+vp_result vp_compute_range(vp_context* ctx,
+                           const float* in, float* out, size_t n,
+                           float lo, float hi, int mode);
+/// Non-NaN count/sum/min/max. min=+inf, max=-inf when count==0.
+vp_result vp_compute_reduce_f32(vp_context* ctx, const float* in,
+                                size_t n, double* count, double* sum,
+                                double* min, double* max);
+vp_result vp_compute_reduce_f64(vp_context* ctx, const double* in,
+                                size_t n, double* count, double* sum,
+                                double* min, double* max);
+/// Inclusive prefix scan.
+vp_result vp_compute_scan_u32(vp_context* ctx, const uint32_t* in,
+                              uint32_t* out, size_t n);
+vp_result vp_compute_scan_f64(vp_context* ctx, const double* in,
+                              double* out, size_t n);
+/// Compact SoA columns: mask nonzero = keep row. cols_in/cols_out are
+/// arrays of ncols pointers; each out column must hold ≥ n elements,
+/// only the first *kept are written.
+vp_result vp_compute_compact_f32(vp_context* ctx, const uint32_t* mask,
+                                 size_t n, size_t ncols,
+                                 const float* const* cols_in,
+                                 float* const* cols_out, size_t* kept);
+vp_result vp_compute_compact_f64(vp_context* ctx, const uint32_t* mask,
+                                 size_t n, size_t ncols,
+                                 const double* const* cols_in,
+                                 double* const* cols_out, size_t* kept);
+/// xs must be sorted ascending, n elements; qs has m queries.
+/// side: 0=left (first idx xs>=q), 1=right (first idx xs>q).
+vp_result vp_compute_searchsorted_f64(vp_context* ctx,
+                                      const double* xs, size_t n,
+                                      const double* qs, size_t m,
+                                      int side, int32_t* out_idx);
+/// Nearest index to each query; exact ties pick the even index.
+/// Empty xs → all out_idx = -1.
+vp_result vp_compute_nearest_f64(vp_context* ctx,
+                                 const double* xs, size_t n,
+                                 const double* qs, size_t m,
+                                 int32_t* out_idx);
+/// CRC-64/XZ over raw bytes (host-side). Chaining not exposed.
+uint64_t vp_crc64(const void* data, size_t bytes);
+
+/// ── Device-buffer ops (vp_cbuf resident) ─────────────────────────
+/// Same semantics as the span ops but read/write GPU buffers.
+/// Buffers must be created with enough bytes (n*sizeof(T)).
+vp_result vp_cop_median5(vp_context* ctx, vp_cbuf* src, vp_cbuf* dst,
+                         size_t n);
+vp_result vp_cop_range(vp_context* ctx, vp_cbuf* src, vp_cbuf* dst,
+                       size_t n, float lo, float hi, int mode);
+vp_result vp_cop_reduce_f32(vp_context* ctx, vp_cbuf* src, size_t n,
+                            double* count, double* sum,
+                            double* min, double* max);
+vp_result vp_cop_reduce_f64(vp_context* ctx, vp_cbuf* src, size_t n,
+                            double* count, double* sum,
+                            double* min, double* max);
+vp_result vp_cop_scan_u32(vp_context* ctx, vp_cbuf* src, vp_cbuf* dst,
+                          size_t n);
+vp_result vp_cop_scan_f64(vp_context* ctx, vp_cbuf* src, vp_cbuf* dst,
+                          size_t n);
+/// Phase 1 of compaction: writes (n+1) u32 exclusive offsets into
+/// offsets_out (a vp_cbuf* you own; allocated on success).
+vp_result vp_cop_compact_offsets(vp_context* ctx, vp_cbuf* mask,
+                                 size_t n, vp_cbuf** offsets_out);
+/// Phase 2: scatter one column into dst (≥ kept*elem bytes written).
+vp_result vp_cop_compact_apply_f32(vp_context* ctx, vp_cbuf* src,
+                                   vp_cbuf* dst, vp_cbuf* mask,
+                                   vp_cbuf* offsets, size_t n);
+vp_result vp_cop_compact_apply_f64(vp_context* ctx, vp_cbuf* src,
+                                   vp_cbuf* dst, vp_cbuf* mask,
+                                   vp_cbuf* offsets, size_t n);
+vp_result vp_cop_searchsorted_f64(vp_context* ctx, vp_cbuf* xs,
+                                  size_t n, vp_cbuf* qs, size_t m,
+                                  int side, vp_cbuf* out_idx);
+vp_result vp_cop_nearest_f64(vp_context* ctx, vp_cbuf* xs, size_t n,
+                             vp_cbuf* qs, size_t m, vp_cbuf* out_idx);
 
 #ifdef __cplusplus
 }

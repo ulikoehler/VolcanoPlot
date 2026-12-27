@@ -41,4 +41,5 @@ PYBIND11_MODULE(volcanoplot, m) {
     vpbind::register_artist_api(m);
     vpbind::register_submodules_b(m);
     vpbind::register_misc(m);
+    vpbind::register_compute(m);
 }
