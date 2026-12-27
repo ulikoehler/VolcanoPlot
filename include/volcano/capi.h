@@ -81,6 +81,17 @@ vp_result vp_plot_line(vp_figure* fig,
                        const float* xs, const float* ys, size_t n,
                        const char* color);
 
+/// Add a line plot from f64 pairs. The data model is f32, so x is
+/// stored as `float(x - x0)` — pass an epoch/period origin as `x0`
+/// (e.g. the first timestamp) to keep sub-second precision over long
+/// spans; the axis then shows values relative to x0. `color`/`label`
+/// may be NULL; labeled plots appear in the legend once enabled via
+/// vp_set_legend.
+vp_result vp_plot_line_d(vp_figure* fig,
+                         const double* xs, const double* ys, size_t n,
+                         const char* color, const char* label,
+                         double x0);
+
 /// Add a scatter plot. `size` is the marker diameter in points
 /// (matplotlib `s`-equivalent; <= 0 selects the default).
 vp_result vp_plot_scatter(vp_figure* fig,
@@ -92,6 +103,15 @@ vp_result vp_set_title(vp_figure* fig, const char* text);
 vp_result vp_set_xlabel(vp_figure* fig, const char* text);
 vp_result vp_set_ylabel(vp_figure* fig, const char* text);
 vp_result vp_set_grid(vp_figure* fig, int on);
+/// Show/hide the axes legend (entries come from labeled plots).
+vp_result vp_set_legend(vp_figure* fig, int on);
+/// Legend location ("best", "upper right", "lower left", ...).
+/// NULL keeps the current value.
+vp_result vp_set_legend_loc(vp_figure* fig, const char* loc);
+/// Manual axis limits (data units, float precision). Call after all
+/// vp_plot_* calls; disables autoscale on that axis.
+vp_result vp_set_xlim(vp_figure* fig, float lo, float hi);
+vp_result vp_set_ylim(vp_figure* fig, float lo, float hi);
 
 /// Render the figure and write a PNG to `path`.
 vp_result vp_savefig_png(vp_figure* fig, const char* path);
@@ -211,6 +231,57 @@ vp_result vp_cop_radix_sort_f64(vp_context* ctx, vp_cbuf* keys,
 vp_result vp_cop_dedup_keep_last(vp_context* ctx, vp_cbuf* keys,
                                  vp_cbuf* payloads, size_t n,
                                  vp_cbuf* keep_mask);
+
+/// ── Batched LM curve fit ─────────────────────────────────────────
+/// Model registry (params padded to 5 slots per curve):
+///   0 anchored_stretched_exp        p=[tau,beta]
+///   1 anchored_stretched_exp_biexp  p=[tau,beta,amp,tau_fast,tau_gap]
+///   2 anchored_stretched_exp_ring   p=[tau,beta,amp,tau_ring]
+///   3 exp_offset        p=[offset,amp,tau]
+///   4 biexp_offset      p=[offset,a1,t1,a2,t2]
+///   5 stretched_offset  p=[offset,amp,tau,beta]
+///   6 gaussian_bump     p=[offset,amp,mu,sigma]
+///   7 linear            p=[offset,slope]
+/// Models 0-2 are endpoint-anchored (y0/yend/T from curve endpoints);
+/// 3-7 predict y directly from raw x. See docs/COMPUTE.md.
+///
+/// Span variant: xs/ys/ws are npts doubles; pt_off is nc+1 u32 prefix
+/// offsets; model is nc u32; p0/lo/hi are nc*5 doubles; params_out is
+/// nc*5 and cost_out nc. CPU fallback per offload policy (requires
+/// fp64 for the GPU path).
+vp_result vp_compute_lm_fit(vp_context* ctx,
+                            const double* xs, size_t npts,
+                            const double* ys, const double* ws,
+                            const uint32_t* pt_off, size_t nc,
+                            const uint32_t* model,
+                            const double* p0, const double* lo,
+                            const double* hi, uint32_t max_iter,
+                            double* params_out, double* cost_out);
+/// Device-buffer variant: all arrays are vp_cbufs (sizes as above;
+/// params_out ≥ nc*40 bytes, cost_out ≥ nc*8). GPU-only.
+vp_result vp_cop_lm_fit(vp_context* ctx,
+                        vp_cbuf* xs, size_t npts, vp_cbuf* ys,
+                        vp_cbuf* ws, vp_cbuf* pt_off, vp_cbuf* model,
+                        vp_cbuf* p0, vp_cbuf* lo, vp_cbuf* hi,
+                        size_t nc, uint32_t max_iter,
+                        vp_cbuf* params_out, vp_cbuf* cost_out);
+
+/// ── Bucketed statistics ──────────────────────────────────────────
+/// Per-bucket (count,sum,min,max) of (x,v) pairs. edges has m+1
+/// ascending doubles; bucket i covers [edges[i], edges[i+1]). NaN
+/// x/v and out-of-range x are skipped. stats_out gets m*4 doubles in
+/// AoS order {count,sum,min,max}; empty buckets report
+/// count=0, min=+inf, max=-inf. Requires fp64 atomics on GPU.
+vp_result vp_compute_bucket_stats_f64(vp_context* ctx,
+                                      const double* xs, size_t n,
+                                      const double* vals,
+                                      const double* edges, size_t m,
+                                      double* stats_out);
+/// Device-buffer variant; stats_out is a vp_cbuf of ≥ m*32 bytes.
+vp_result vp_cop_bucket_stats_f64(vp_context* ctx, vp_cbuf* xs,
+                                  size_t n, vp_cbuf* vals,
+                                  vp_cbuf* edges, size_t m,
+                                  vp_cbuf* stats_out);
 
 #ifdef __cplusplus
 }

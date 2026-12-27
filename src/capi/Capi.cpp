@@ -65,6 +65,20 @@ plot::Series2D makeSeries(const float* xs, const float* ys, size_t n,
     return s;
 }
 
+plot::Series2D makeSeriesD(const double* xs, const double* ys, size_t n,
+                           const char* color, const char* label,
+                           double x0) {
+    plot::Series2D s;
+    s.points.reserve(n);
+    for (size_t i = 0; i < n; ++i)
+        s.points.push_back({float(xs[i] - x0), float(ys[i])});
+    if (color) {
+        if (auto c = plot::Color::parse(color)) s.color = *c;
+    }
+    if (label) s.label = label;
+    return s;
+}
+
 bool validPlotArgs(const float* xs, const float* ys, size_t n) {
     return xs && ys && n > 0;
 }
@@ -228,6 +242,20 @@ vp_result vp_plot_line(vp_figure* fig,
     } catch (const std::exception&) { return VP_ERR_NOMEM; }
 }
 
+vp_result vp_plot_line_d(vp_figure* fig,
+                         const double* xs, const double* ys, size_t n,
+                         const char* color, const char* label,
+                         double x0) {
+    if (!fig || !fig->axes || !xs || !ys || n == 0)
+        return VP_ERR_INVALID_ARG;
+    try {
+        auto s = makeSeriesD(xs, ys, n, color, label, x0);
+        s.marker = plot::MarkerStyle::None;
+        fig->axes->addPlot(std::make_unique<plot::LinePlot>(std::move(s)));
+        return VP_OK;
+    } catch (const std::exception&) { return VP_ERR_NOMEM; }
+}
+
 vp_result vp_plot_scatter(vp_figure* fig,
                           const float* xs, const float* ys, size_t n,
                           const char* color, float size) {
@@ -263,6 +291,30 @@ vp_result vp_set_grid(vp_figure* fig, int on) {
     if (!fig || !fig->axes) return VP_ERR_INVALID_ARG;
     fig->axes->style().xAxis.grid = on != 0;
     fig->axes->style().yAxis.grid = on != 0;
+    return VP_OK;
+}
+
+vp_result vp_set_legend(vp_figure* fig, int on) {
+    if (!fig || !fig->axes) return VP_ERR_INVALID_ARG;
+    fig->axes->style().legend.visible = on != 0;
+    return VP_OK;
+}
+
+vp_result vp_set_legend_loc(vp_figure* fig, const char* loc) {
+    if (!fig || !fig->axes) return VP_ERR_INVALID_ARG;
+    if (loc) fig->axes->style().legend.location = loc;
+    return VP_OK;
+}
+
+vp_result vp_set_xlim(vp_figure* fig, float lo, float hi) {
+    if (!fig || !fig->axes) return VP_ERR_INVALID_ARG;
+    fig->axes->setXlim(lo, hi);
+    return VP_OK;
+}
+
+vp_result vp_set_ylim(vp_figure* fig, float lo, float hi) {
+    if (!fig || !fig->axes) return VP_ERR_INVALID_ARG;
+    fig->axes->setYlim(lo, hi);
     return VP_OK;
 }
 
@@ -749,6 +801,108 @@ vp_result vp_cop_dedup_keep_last(vp_context* ctx, vp_cbuf* keys,
                ? VP_OK
                : fail(ctx, "dedup kernel failed (fp64 unsupported?)",
                       VP_ERR_BACKEND);
+}
+
+// ── Batched LM fit + bucket stats ─────────────────────────────────
+
+vp_result vp_compute_lm_fit(vp_context* ctx,
+                            const double* xs, size_t npts,
+                            const double* ys, const double* ws,
+                            const uint32_t* pt_off, size_t nc,
+                            const uint32_t* model,
+                            const double* p0, const double* lo,
+                            const double* hi, uint32_t max_iter,
+                            double* params_out, double* cost_out) {
+    if (!ctx || !params_out || !cost_out || nc == 0 || npts == 0 ||
+        npts > UINT32_MAX || nc > UINT32_MAX ||
+        !xs || !ys || !ws || !pt_off || !model ||
+        !p0 || !lo || !hi)
+        return VP_ERR_INVALID_ARG;
+    compute::LmFitInput in{
+        {xs, npts}, {ys, npts}, {ws, npts},
+        {pt_off, nc + 1}, {model, nc},
+        {p0, nc * 5}, {lo, nc * 5}, {hi, nc * 5}, max_iter};
+    std::span<double> po(params_out, nc * 5);
+    std::span<double> co(cost_out, nc);
+    auto* c = compCtx(ctx);
+    bool ok = c && c->valid() &&
+              c->backend() != compute::Backend::Cpu &&
+              compute::lmFit(*c, in, po, co);
+    if (!ok) {
+        if (c && c->backend() == compute::Backend::Gpu)
+            return fail(ctx, "lm_fit GPU path failed (fp64?)",
+                        VP_ERR_BACKEND);
+        compute::cpu::lmFit(in, po, co);
+    }
+    return VP_OK;
+}
+
+vp_result vp_cop_lm_fit(vp_context* ctx,
+                        vp_cbuf* xs, size_t npts, vp_cbuf* ys,
+                        vp_cbuf* ws, vp_cbuf* pt_off, vp_cbuf* model,
+                        vp_cbuf* p0, vp_cbuf* lo, vp_cbuf* hi,
+                        size_t nc, uint32_t max_iter,
+                        vp_cbuf* params_out, vp_cbuf* cost_out) {
+    if (!ctx || !xs || !ys || !ws || !pt_off || !model || !p0 || !lo ||
+        !hi || !params_out || !cost_out || nc == 0 || npts == 0 ||
+        npts > UINT32_MAX || nc > UINT32_MAX ||
+        params_out->buf.size() < nc * 5 * 8 ||
+        cost_out->buf.size() < nc * 8)
+        return VP_ERR_INVALID_ARG;
+    compute::Context* c = nullptr;
+    if (vp_result rc = needGpu(ctx, c); rc != VP_OK) return rc;
+    return compute::lmFitBuffers(*c, xs->buf, uint32_t(npts), ys->buf,
+                                 ws->buf, pt_off->buf, uint32_t(nc),
+                                 model->buf, p0->buf, lo->buf, hi->buf,
+                                 max_iter, params_out->buf,
+                                 cost_out->buf)
+               ? VP_OK
+               : fail(ctx, "lm_fit kernel failed (fp64 unsupported?)",
+                      VP_ERR_BACKEND);
+}
+
+vp_result vp_compute_bucket_stats_f64(vp_context* ctx,
+                                      const double* xs, size_t n,
+                                      const double* vals,
+                                      const double* edges, size_t m,
+                                      double* stats_out) {
+    if (!ctx || !stats_out || m == 0 || m > UINT32_MAX ||
+        (n && (!xs || !vals)) || !edges)
+        return VP_ERR_INVALID_ARG;
+    std::span<const double> x(xs, n), v(vals, n);
+    std::span<const double> e(edges, m + 1);
+    // BucketStats is 4 consecutive doubles — the ABI layout.
+    static_assert(sizeof(compute::BucketStats) == 4 * sizeof(double));
+    std::span<compute::BucketStats> st(
+        reinterpret_cast<compute::BucketStats*>(stats_out), m);
+    auto* c = compCtx(ctx);
+    bool ok = c && compute::bucketStats(*c, x, v, e, st);
+    if (!ok) {
+        if (c && c->backend() == compute::Backend::Gpu)
+            return fail(ctx, "bucket_stats GPU path failed "
+                             "(fp64 atomics unsupported?)",
+                        VP_ERR_BACKEND);
+        compute::cpu::bucketStats(x, v, e, st);
+    }
+    return VP_OK;
+}
+
+vp_result vp_cop_bucket_stats_f64(vp_context* ctx, vp_cbuf* xs,
+                                  size_t n, vp_cbuf* vals,
+                                  vp_cbuf* edges, size_t m,
+                                  vp_cbuf* stats_out) {
+    if (!ctx || !xs || !vals || !edges || !stats_out || m == 0 ||
+        m > UINT32_MAX || n > UINT32_MAX ||
+        stats_out->buf.size() < m * 4 * 8)
+        return VP_ERR_INVALID_ARG;
+    compute::Context* c = nullptr;
+    if (vp_result rc = needGpu(ctx, c); rc != VP_OK) return rc;
+    return compute::bucketStatsF64(*c, xs->buf, uint32_t(n), vals->buf,
+                                   edges->buf, uint32_t(m),
+                                   stats_out->buf)
+               ? VP_OK
+               : fail(ctx, "bucket_stats kernel failed (fp64 atomics "
+                           "unsupported?)", VP_ERR_BACKEND);
 }
 
 } // extern "C"

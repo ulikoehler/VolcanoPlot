@@ -89,6 +89,9 @@ VmaAllocator Context::allocator() const noexcept { return gpu_.allocator.handle(
 vk::Queue Context::queue() const noexcept { return gpu_.device.computeQueue(); }
 vk::CommandPool Context::pool() const noexcept { return gpu_.computePool.handle(); }
 bool Context::fp64Supported() const noexcept { return fp64_; }
+bool Context::fp64Atomics() const noexcept {
+    return fp64_ && gpu_.fp64Atomics;
+}
 
 core::Buffer Context::makeBuffer(vk::DeviceSize bytes,
                                  core::BufferUsage usage,

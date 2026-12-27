@@ -122,34 +122,88 @@ bool dedupKeepLastF64(Context& ctx, const core::Buffer& keys,
                       const core::Buffer& payloads, uint32_t n,
                       core::Buffer& keepMask);
 
-// ── batched depol LM fit ──────────────────────────────────────────
-// Batched Levenberg-Marquardt for the NoxecoLog depolarization
-// models. One workgroup per curve runs the whole LM loop on-device
-// (jacobian -> normal equations -> Cholesky -> accept/reject), so a
+// ── batched LM curve fit ──────────────────────────────────────────
+// Batched Levenberg-Marquardt for small parametric models. One
+// workgroup per curve runs the whole LM loop on-device (numeric
+// jacobian -> normal equations -> Cholesky -> accept/reject), so a
 // single dispatch fits thousands of curves. Requires fp64.
 //
-// Models (endpoint-anchored; y0/yend = first/last y, T = last x):
-//   0 stretched_exp   p=[tau,beta]
-//   1 stretched_biexp p=[tau,beta,amp,tau_fast,tau_gap]
-//   2 stretched_ring  p=[tau,beta,amp,tau_ring]
-// Params are padded to 5 slots per curve.
-struct LmDepolInput {
+// Model registry (see lmParamCount / docs/COMPUTE.md):
+//   Anchored models use y0/yend = first/last y of the curve and
+//   T = last x (endpoint-anchored relaxation shapes):
+//     0 anchored_stretched_exp   p=[tau,beta]
+//     1 anchored_stretched_exp_biexp p=[tau,beta,amp,tau_fast,tau_gap]
+//     2 anchored_stretched_exp_ring  p=[tau,beta,amp,tau_ring]
+//   Unanchored models predict y directly from x and p (t = raw x):
+//     3 exp_offset        p=[offset,amp,tau]       y=p0+p1*exp(-t/p2)
+//     4 biexp_offset      p=[offset,a1,t1,a2,t2]   y=p0+p1*e^-t/p2+p3*e^-t/p4
+//     5 stretched_offset  p=[offset,amp,tau,beta]  y=p0+p1*(1-e^-(t/p2)^p3)
+//     6 gaussian_bump     p=[offset,amp,mu,sigma]  y=p0+p1*exp(-.5((t-p2)/p3)^2)
+//     7 linear            p=[offset,slope]         y=p0+p1*t
+// Params are padded to 5 slots per curve. Unknown model ids fit zero
+// parameters: paramsOut = p0, costOut = +inf-ish (1e300).
+struct LmFitInput {
     std::span<const double> xs;    // flattened point abscissae
     std::span<const double> ys;    // flattened point values
     std::span<const double> ws;    // flattened weights (>=0)
     std::span<const uint32_t> ptOff;  // nc+1 prefix offsets into points
-    std::span<const uint32_t> model;  // nc model ids (0/1/2)
+    std::span<const uint32_t> model;  // nc model ids (see registry above)
     std::span<const double> p0;    // nc*5 initial params
     std::span<const double> lo;    // nc*5 lower bounds
     std::span<const double> hi;    // nc*5 upper bounds
     uint32_t maxIter = 40;
 };
 
+/// Parameter count for a model id (0 for unknown ids).
+[[nodiscard]] uint32_t lmParamCount(uint32_t model) noexcept;
+
 /// Fit all curves; paramsOut gets nc*5 doubles, costOut nc doubles
 /// (sum of squared weighted residuals). GPU-only — returns false when
-/// no fp64 device; callers should fall back to cpu::lmFitDepol.
-bool lmFitDepol(Context& ctx, const LmDepolInput& in,
-                std::span<double> paramsOut, std::span<double> costOut);
+/// no fp64 device; callers should fall back to cpu::lmFit.
+bool lmFit(Context& ctx, const LmFitInput& in,
+           std::span<double> paramsOut, std::span<double> costOut);
+
+/// Device-resident variant of lmFit: all inputs/outputs are caller
+/// buffers (xs/ys/ws npts doubles, ptOff nc+1 u32, model nc u32,
+/// p0/lo/hi nc*5 doubles, paramsOut nc*5 doubles, costOut nc doubles).
+/// Same validation and semantics as lmFit.
+bool lmFitBuffers(Context& ctx, const core::Buffer& xs, uint32_t npts,
+                  const core::Buffer& ys, const core::Buffer& ws,
+                  const core::Buffer& ptOff, uint32_t nc,
+                  const core::Buffer& model, const core::Buffer& p0,
+                  const core::Buffer& lo, const core::Buffer& hi,
+                  uint32_t maxIter, core::Buffer& paramsOut,
+                  core::Buffer& costOut);
+
+// ── bucketed statistics ───────────────────────────────────────────
+// Per-bucket non-NaN stats of (x, v) pairs grouped by a sorted edge
+// vector — the generic "bin means / profiles" primitive.
+//
+// edges has m+1 ascending values; bucket i covers [edges[i],
+// edges[i+1]). Pairs with NaN x or NaN v, or x outside
+// [edges[0], edges[m]), are skipped. statsOut gets m BucketStats;
+// empty buckets report count=0, sum=0, min=+inf, max=-inf.
+struct BucketStats {
+    double count = 0;
+    double sum   = 0;
+    double min   = 0;  // +inf when count == 0
+    double max   = 0;  // -inf when count == 0
+};
+
+/// Device op: xs/vals are device buffers of n doubles, edges a device
+/// buffer of (m+1) doubles, statsOut a device buffer of m*4 doubles
+/// (AoS BucketStats). The stats buffer is zero/+inf/-inf-initialized
+/// by the op — it need not be pre-initialized. Requires fp64 atomics
+/// (shaderBufferFloat64Atomics); false when unsupported.
+bool bucketStatsF64(Context& ctx, const core::Buffer& xs, uint32_t n,
+                    const core::Buffer& vals, const core::Buffer& edges,
+                    uint32_t m, core::Buffer& statsOut);
+
+/// Span op: same semantics, host pointers, CPU fallback per policy.
+bool bucketStats(Context& ctx, std::span<const double> xs,
+                 std::span<const double> vals,
+                 std::span<const double> edges,
+                 std::span<BucketStats> statsOut);
 
 // ── Span convenience ops (host-visible path + CPU fallback) ─────────
 
@@ -204,9 +258,13 @@ void searchSorted(std::span<const double> xs, std::span<const double> qs,
                   uint32_t side, std::span<int32_t> outIdx);
 void nearest(std::span<const double> xs, std::span<const double> qs,
              std::span<int32_t> outIdx);
-/// CPU reference for lmFitDepol — same LM algorithm, serial per curve.
-void lmFitDepol(const LmDepolInput& in, std::span<double> paramsOut,
-                std::span<double> costOut);
+/// CPU reference for lmFit — same LM algorithm, serial per curve.
+void lmFit(const LmFitInput& in, std::span<double> paramsOut,
+           std::span<double> costOut);
+/// Per-bucket stats, same semantics as bucketStatsF64.
+void bucketStats(std::span<const double> xs, std::span<const double> vals,
+                 std::span<const double> edges,
+                 std::span<BucketStats> statsOut);
 /// Sort (key, payload) pairs by f64 key ascending (NaN last), both
 /// reordered in place. Unstable within equal keys.
 void sortF64Pairs(std::span<double> keys, std::span<uint32_t> payloads);

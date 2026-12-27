@@ -313,15 +313,15 @@ void register_compute(py::module_& m) {
     "Keep-last dedup mask (u32, 1=keep) for (keys, payload=row-index) "
     "pairs; sorts internally. Survivors = pay[mask != 0].");
 
-    c.def("depol_fit", [](py::array_t<double> xs,
-                          py::array_t<double> ys,
-                          py::array_t<double> ws,
-                          py::array_t<uint32_t> pt_off,
-                          py::array_t<uint32_t> model,
-                          py::array_t<double> p0,
-                          py::array_t<double> lo,
-                          py::array_t<double> hi,
-                          uint32_t max_iter) {
+    c.def("lm_fit", [](py::array_t<double> xs,
+                       py::array_t<double> ys,
+                       py::array_t<double> ws,
+                       py::array_t<uint32_t> pt_off,
+                       py::array_t<uint32_t> model,
+                       py::array_t<double> p0,
+                       py::array_t<double> lo,
+                       py::array_t<double> hi,
+                       uint32_t max_iter) {
         auto X = asArray1D(xs, "xs"), Y = asArray1D(ys, "ys"),
              W = asArray1D(ws, "ws");
         auto PO = asArray1D(pt_off, "pt_off"),
@@ -329,20 +329,27 @@ void register_compute(py::module_& m) {
         auto P0 = asArray1D(p0, "p0"), LO = asArray1D(lo, "lo"),
              HI = asArray1D(hi, "hi");
         const size_t nc = M.size();
+        if (X.size() != Y.size() || X.size() != W.size())
+            throw py::value_error("xs, ys, ws must have equal length");
+        if (PO.size() != nc + 1)
+            throw py::value_error("pt_off must have nc+1 entries");
+        if (P0.size() != nc * 5 || LO.size() != nc * 5 ||
+            HI.size() != nc * 5)
+            throw py::value_error("p0/lo/hi must have nc*5 entries");
         py::array_t<double> op(nc * 5), oc(nc);
-        volcano::compute::LmDepolInput in{
+        volcano::compute::LmFitInput in{
             {X.data(), X.size()}, {Y.data(), Y.size()},
             {W.data(), W.size()}, {PO.data(), PO.size()},
             {M.data(), M.size()}, {P0.data(), P0.size()},
             {LO.data(), LO.size()}, {HI.data(), HI.size()}, max_iter};
         auto* cc = ctx();
         bool ok = cc && cc->valid() && cc->backend() != Backend::Cpu &&
-                  volcano::compute::lmFitDepol(
+                  volcano::compute::lmFit(
                       *cc, in,
                       std::span<double>(op.mutable_data(), nc * 5),
                       std::span<double>(oc.mutable_data(), nc));
         if (!ok) {
-            volcano::compute::cpu::lmFitDepol(
+            volcano::compute::cpu::lmFit(
                 in, std::span<double>(op.mutable_data(), nc * 5),
                 std::span<double>(oc.mutable_data(), nc));
         }
@@ -350,10 +357,55 @@ void register_compute(py::module_& m) {
     }, py::arg("xs"), py::arg("ys"), py::arg("ws"),
     py::arg("pt_off"), py::arg("model"), py::arg("p0"), py::arg("lo"),
     py::arg("hi"), py::arg("max_iter") = 40,
-    "Batched GPU Levenberg-Marquardt for depol models. xs/ys/ws are "
-    "flattened points; pt_off is nc+1 prefix offsets; model is 0="
-    "stretched_exp, 1=stretched_biexp, 2=stretched_ring; p0/lo/hi are "
-    "nc*5. Returns (params nc*5, cost nc).");
+    "Batched GPU Levenberg-Marquardt. xs/ys/ws are flattened points; "
+    "pt_off is nc+1 prefix offsets; model selects the predict function "
+    "(0-2 endpoint-anchored stretched-exp family, 3 exp_offset, "
+    "4 biexp_offset, 5 stretched_offset, 6 gaussian_bump, 7 linear); "
+    "p0/lo/hi are nc*5. Returns (params nc*5, cost nc).");
+
+    // Backwards-compatible alias for the original depol-only name.
+    c.attr("depol_fit") = c.attr("lm_fit");
+
+    c.def("bucket_stats", [](py::array_t<double> xs,
+                             py::array_t<double> vals,
+                             py::array_t<double> edges) {
+        auto X = asArray1D(xs, "xs"), V = asArray1D(vals, "vals"),
+             E = asArray1D(edges, "edges");
+        if (X.size() != V.size())
+            throw py::value_error("xs and vals must have equal length");
+        if (E.size() < 2)
+            throw py::value_error("edges must have >= 2 entries");
+        const size_t m = E.size() - 1;
+        py::array_t<double> count(m), sum(m), mn(m), mx(m);
+        std::vector<volcano::compute::BucketStats> st(m);
+        auto xsS = std::span<const double>(X.data(), X.size());
+        auto vS = std::span<const double>(V.data(), V.size());
+        auto eS = std::span<const double>(E.data(), E.size());
+        auto stS = std::span<volcano::compute::BucketStats>(
+            st.data(), st.size());
+        auto* cc = ctx();
+        // The span op applies the offload policy itself (GPU with CPU
+        // fallback); false here means invalid args or Gpu-policy failure.
+        bool ok = cc && volcano::compute::bucketStats(
+            *cc, xsS, vS, eS, stS);
+        if (!ok) {
+            if (cc && cc->backend() == Backend::Gpu)
+                throw std::runtime_error(
+                    "bucket_stats GPU path failed");
+            volcano::compute::cpu::bucketStats(xsS, vS, eS, stS);
+        }
+        for (size_t b = 0; b < m; ++b) {
+            count.mutable_data()[b] = st[b].count;
+            sum.mutable_data()[b]   = st[b].sum;
+            mn.mutable_data()[b]    = st[b].min;
+            mx.mutable_data()[b]    = st[b].max;
+        }
+        return py::make_tuple(count, sum, mn, mx);
+    }, py::arg("xs"), py::arg("vals"), py::arg("edges"),
+    "Per-bucket (count, sum, min, max) over (x,v) pairs. edges has m+1 "
+    "ascending values; bucket i covers [edges[i], edges[i+1]). NaN "
+    "x/v and out-of-range x are skipped; empty buckets give "
+    "count=0, min=+inf, max=-inf.");
 
     c.def("crc64", [](py::bytes b) {
         char* buf = nullptr;

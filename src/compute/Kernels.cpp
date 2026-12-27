@@ -737,13 +737,17 @@ void main() {
 // equations -> Cholesky solve -> trial-cost accept/reject. All state
 // stays in shared memory; params/cost are written once at the end.
 //
-// Model ids (NoxecoLog DepolCurveFitting parity):
-//   0 stretched_exp   p=[tau,beta]            (P=2)
-//   1 stretched_biexp p=[tau,beta,amp,tf,tg]   (P=5)
-//   2 stretched_ring  p=[tau,beta,amp,tr]     (P=4)
-// Predictions are endpoint-anchored: y0/yend are the first/last
-// measured values, T the last timestamp (hours).
-
+// Model ids (generic registry — see Ops.hpp):
+//   Anchored (y0/yend/T from curve endpoints):
+//     0 stretched_exp        p=[tau,beta]               (P=2)
+//     1 stretched_exp_biexp  p=[tau,beta,amp,tf,tg]      (P=5)
+//     2 stretched_exp_ring   p=[tau,beta,amp,tr]        (P=4)
+//   Unanchored (raw t, direct y):
+//     3 exp_offset     p=[offset,amp,tau]      (P=3)
+//     4 biexp_offset   p=[offset,a1,t1,a2,t2]  (P=5)
+//     5 stretched_off  p=[offset,amp,tau,beta] (P=4)
+//     6 gaussian_bump  p=[offset,amp,mu,sigma] (P=4)
+//     7 linear         p=[offset,slope]        (P=2)
 const char* lmModel = R"GLSL(
 #ifndef VP_LM_MODEL_GLSL
 #define VP_LM_MODEL_GLSL
@@ -860,12 +864,36 @@ double vpLmRing(double t, double T, double tr) {
     tr = max(tr, 1e-9);
     return vpExp(-t / tr) * vpSin(6.283185307179586 * t / max(T, 1e-9));
 }
+uint vpLmPcount(uint m) {
+    if (m == 0u || m == 7u) return 2u;
+    if (m == 3u) return 3u;
+    if (m == 1u || m == 4u) return 5u;
+    if (m == 2u || m == 5u || m == 6u) return 4u;
+    return 0u;
+}
+
 double vpLmPredict(uint m, double t, double T, double y0, double yend,
                    double p0, double p1, double p2, double p3, double p4) {
-    double base = yend + (y0 - yend) * vpLmShape(t, T, p0, p1);
-    if (m == 1u) return base + p2 * vpLmBiexp(t, T, p3, p4);
-    if (m == 2u) return base + p2 * vpLmRing(t, T, p3);
-    return base;
+    if (m <= 2u) {
+        double base = yend + (y0 - yend) * vpLmShape(t, T, p0, p1);
+        if (m == 1u) return base + p2 * vpLmBiexp(t, T, p3, p4);
+        if (m == 2u) return base + p2 * vpLmRing(t, T, p3);
+        return base;
+    }
+    if (m == 3u) return p0 + p1 * vpExp(-t / max(p2, 1e-12));
+    if (m == 4u) return p0 + p1 * vpExp(-t / max(p2, 1e-12))
+                      + p3 * vpExp(-t / max(p4, 1e-12));
+    if (m == 5u) {
+        double tau = max(p2, 1e-12);
+        double beta = max(p3, 1e-12);
+        return p0 + p1 * (1.0 - vpExp(-vpPow(max(t, 0.0) / tau, beta)));
+    }
+    if (m == 6u) {
+        double s = (t - p2) / max(p3, 1e-12);
+        return p0 + p1 * vpExp(-0.5 * s * s);
+    }
+    if (m == 7u) return p0 + p1 * t;
+    return 0.0 / 0.0;  // unknown model -> NaN cost, params stay p0
 }
 #endif
 )GLSL";
@@ -905,7 +933,7 @@ void main() {
     uint pend = ptOff.v[c + 1u];
     uint np = pend - pstart;
     uint mc = model.v[c];
-    uint P = (mc == 0u) ? 2u : ((mc == 1u) ? 5u : 4u);
+    uint P = uint(vpLmPcount(mc));
     double T = xs.v[pend - 1u];
     double y0 = ys.v[pstart];
     double yend = ys.v[pend - 1u];
@@ -1020,7 +1048,8 @@ void main() {
             if (!solved) { slam *= 10.0; for (uint j=0u;j<5u;++j) delta[j]=0.0; }
             for (uint j = 0u; j < 5u; ++j)
                 spt[j] = min(max(sp[j] + delta[j], slo[j]), shi[j]);
-            scost = sred[20];
+            // NaN cost (unknown model) -> 1e300, matching cpu::lmFit.
+            scost = (sred[20] == sred[20]) ? sred[20] : 1e300;
         }
         barrier();
 
@@ -1061,6 +1090,62 @@ void main() {
         for (uint j = 0u; j < 5u; ++j) params.v[c * 5u + j] = sp[j];
         costs.v[c] = scost;
     }
+}
+)GLSL";
+
+// ── bucketStatsF64 ─────────────────────────────────────────────────
+// Per-bucket (count,sum,min,max) over (x,v) pairs binned by sorted
+// edges[0..m]. Two dispatches: init writes count=0,sum=0,min=+inf,
+// max=-inf per bucket; accum does one atomic update per element.
+// Requires GL_EXT_shader_atomic_float2 (fp64 atomics).
+const char* bucketStatsInit = R"GLSL(
+#version 450
+#extension GL_ARB_gpu_shader_fp64 : require
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer ST { double v[]; } stats;
+layout(push_constant) uniform PC { uint m; uint p0; uint p1; uint p2; } pc;
+void main() {
+    uint b = gl_GlobalInvocationID.x;
+    if (b >= pc.m) return;
+    double pinf = unpackDouble2x32(uvec2(0u, 0x7FF00000u));
+    double ninf = unpackDouble2x32(uvec2(0u, 0xFFF00000u));
+    stats.v[b * 4u]     = 0.0;
+    stats.v[b * 4u + 1u] = 0.0;
+    stats.v[b * 4u + 2u] = pinf;
+    stats.v[b * 4u + 3u] = ninf;
+}
+)GLSL";
+
+const char* bucketStatsAccum = R"GLSL(
+#version 450
+#extension GL_ARB_gpu_shader_fp64 : require
+#extension GL_EXT_shader_atomic_float : require
+#extension GL_EXT_shader_atomic_float2 : require
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) readonly buffer XS { double v[]; } xs;
+layout(set = 0, binding = 1) readonly buffer VS { double v[]; } vs;
+layout(set = 0, binding = 2) readonly buffer ED { double v[]; } edges;
+layout(set = 0, binding = 3) buffer ST { double v[]; } stats;
+layout(push_constant) uniform PC { uint n; uint m; uint p0; uint p1; } pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) return;
+    double x = xs.v[i];
+    double v = vs.v[i];
+    if (x != x || v != v) return;
+    if (x < edges.v[0] || x >= edges.v[pc.m]) return;
+    // bucket = upper_bound(edges, x) - 1, in [0, m)
+    uint a = 0u, b = pc.m + 1u;
+    while (b - a > 1u) {
+        uint mid = (a + b) >> 1u;
+        if (edges.v[mid] <= x) a = mid; else b = mid;
+    }
+    if (a >= pc.m) return;
+    uint o = a * 4u;
+    atomicAdd(stats.v[o],       1.0);
+    atomicAdd(stats.v[o + 1u],  v);
+    atomicMin(stats.v[o + 2u],  v);
+    atomicMax(stats.v[o + 3u],  v);
 }
 )GLSL";
 

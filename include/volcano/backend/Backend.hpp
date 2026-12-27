@@ -46,6 +46,10 @@ struct GpuContext {
     core::Allocator allocator;
     core::CommandPool graphicsPool;
     core::CommandPool computePool;
+    /// Device was created with shaderBufferFloat64Atomics (fp64 SSBO
+    /// atomics). Set by sharedGpuContext() when the feature is
+    /// available; gates kernels that use double atomicAdd/Min/Max.
+    bool fp64Atomics = false;
 
     /// A GpuContext whose members share this one's Vulkan objects —
     /// they die with the last holder. Lets many backends run on one
@@ -58,6 +62,7 @@ struct GpuContext {
         c.allocator = allocator.share();
         c.graphicsPool = graphicsPool.share();
         c.computePool = computePool.share();
+        c.fp64Atomics = fp64Atomics;
         return c;
     }
 };

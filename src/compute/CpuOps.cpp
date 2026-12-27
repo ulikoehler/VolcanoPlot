@@ -220,7 +220,7 @@ void dedupKeepLast(std::span<const double> keys,
     }
 }
 
-// ── batched depol LM fit (CPU reference) ──────────────────────────
+// ── batched LM curve fit (CPU reference) ──────────────────────────
 
 namespace {
 
@@ -247,13 +247,38 @@ double lmRing(double t, double T, double tr) {
 
 double lmPredict(uint32_t m, double t, double T, double y0, double yend,
                  const double* p) {
-    double base = yend + (y0 - yend) * lmShape(t, T, p[0], p[1]);
-    if (m == 1) return base + p[2] * lmBiexp(t, T, p[3], p[4]);
-    if (m == 2) return base + p[2] * lmRing(t, T, p[3]);
-    return base;
+    if (m <= 2) {
+        double base = yend + (y0 - yend) * lmShape(t, T, p[0], p[1]);
+        if (m == 1) return base + p[2] * lmBiexp(t, T, p[3], p[4]);
+        if (m == 2) return base + p[2] * lmRing(t, T, p[3]);
+        return base;
+    }
+    if (m == 3) return p[0] + p[1] * std::exp(-t / std::max(p[2], 1e-12));
+    if (m == 4) return p[0] + p[1] * std::exp(-t / std::max(p[2], 1e-12))
+                      + p[3] * std::exp(-t / std::max(p[4], 1e-12));
+    if (m == 5) {
+        double tau = std::max(p[2], 1e-12);
+        double beta = std::max(p[3], 1e-12);
+        return p[0] + p[1] * (1.0 - std::exp(
+            -std::pow(std::max(t, 0.0) / tau, beta)));
+    }
+    if (m == 6) {
+        double s = (t - p[2]) / std::max(p[3], 1e-12);
+        return p[0] + p[1] * std::exp(-0.5 * s * s);
+    }
+    if (m == 7) return p[0] + p[1] * t;
+    return std::numeric_limits<double>::quiet_NaN();
 }
 
-uint32_t lmPcount(uint32_t m) { return m == 0 ? 2 : (m == 1 ? 5 : 4); }
+uint32_t lmPcount(uint32_t m) {
+    switch (m) {
+        case 0: case 7: return 2;
+        case 3:        return 3;
+        case 1: case 4: return 5;
+        case 2: case 5: case 6: return 4;
+        default:       return 0;
+    }
+}
 
 // Solve (A + lambda*diag(A)) d = -g for the leading PxP SPD system.
 // A/g are length-5 arrays (upper-tri packed not needed here — full).
@@ -303,9 +328,12 @@ bool lmSolve(std::array<std::array<double, 5>, 5>& A,
 
 } // namespace
 
-void lmFitDepol(const LmDepolInput& in, std::span<double> paramsOut,
-                std::span<double> costOut) {
+void lmFit(const LmFitInput& in, std::span<double> paramsOut,
+           std::span<double> costOut) {
     const uint32_t nc = uint32_t(in.model.size());
+    if (in.ptOff.size() < size_t(nc) + 1 || paramsOut.size() < size_t(nc) * 5 ||
+        costOut.size() < nc)
+        return;
     for (uint32_t c = 0; c < nc; ++c) {
         const uint32_t b = in.ptOff[c], e = in.ptOff[c + 1];
         const uint32_t m = in.model[c];
@@ -375,6 +403,33 @@ void lmFitDepol(const LmDepolInput& in, std::span<double> paramsOut,
         // Final cost at the accepted params (cost var holds it).
         for (uint32_t j = 0; j < 5; ++j) paramsOut[c * 5 + j] = p[j];
         costOut[c] = cost;
+    }
+}
+
+void bucketStats(std::span<const double> xs,
+                 std::span<const double> vals,
+                 std::span<const double> edges,
+                 std::span<BucketStats> statsOut) {
+    const size_t m = statsOut.size();
+    for (size_t b = 0; b < m; ++b) {
+        statsOut[b] = {};
+        statsOut[b].min = kInf;
+        statsOut[b].max = -kInf;
+    }
+    if (m == 0) return;
+    const double lo = edges.front(), hi = edges.back();
+    for (size_t i = 0; i < xs.size(); ++i) {
+        const double x = xs[i], v = vals[i];
+        if (!valid(x) || !valid(v) || x < lo || x >= hi) continue;
+        // bucket = upper_bound(edges, x) - 1
+        size_t b = std::upper_bound(edges.begin(), edges.end(), x)
+                       - edges.begin() - 1;
+        if (b >= m) continue;
+        BucketStats& s = statsOut[b];
+        ++s.count;
+        s.sum += v;
+        s.min = std::min(s.min, v);
+        s.max = std::max(s.max, v);
     }
 }
 

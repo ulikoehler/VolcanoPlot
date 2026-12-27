@@ -91,6 +91,9 @@ public:
     /// device creation; f64 kernels simply fail to build otherwise and
     /// callers fall back).
     [[nodiscard]] bool fp64Supported() const noexcept;
+    /// True when the device was created with shaderBufferFloat64Atomics
+    /// (fp64 SSBO atomics — required by bucketStatsF64).
+    [[nodiscard]] bool fp64Atomics() const noexcept;
 
     [[nodiscard]] Backend backend() const noexcept { return backend_; }
     void setBackend(Backend b) noexcept { backend_ = b; }

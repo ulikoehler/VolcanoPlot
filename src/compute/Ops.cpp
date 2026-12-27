@@ -650,10 +650,47 @@ bool dedupKeepLastF64(Context& ctx, const core::Buffer& keys,
         &pc, 16, groups1D(n));
 }
 
-// ── batched depol LM fit ──────────────────────────────────────────
+// ── batched LM curve fit ──────────────────────────────────────────
 
-bool lmFitDepol(Context& ctx, const LmDepolInput& in,
-                std::span<double> paramsOut, std::span<double> costOut) {
+uint32_t lmParamCount(uint32_t model) noexcept {
+    switch (model) {
+        case 0: case 7: return 2;
+        case 3:        return 3;
+        case 1: case 4: return 5;
+        case 2: case 5: case 6: return 4;
+        default:       return 0;
+    }
+}
+
+namespace {
+
+/// Shared dispatch for lmFit: all inputs already device-resident.
+bool devLmFit(Context& ctx, const core::Buffer& bx,
+               const core::Buffer& by, const core::Buffer& bw,
+               const core::Buffer& bo, const core::Buffer& bm,
+               const core::Buffer& bp0, const core::Buffer& blo,
+               const core::Buffer& bhi, uint32_t nc, uint32_t np,
+               uint32_t maxIter, core::Buffer& bpar,
+               core::Buffer& bcost) {
+    const Kernel* k = ctx.kernel(
+        "lmfit",
+        std::string("#version 450\n"
+                    "#extension GL_ARB_gpu_shader_fp64 : require\n") +
+            kernels::lmModel + kernels::lmFitKernel,
+        10, 16);
+    if (!k) return false;
+    struct { uint32_t nc, maxIter, p0, p1; } pc{nc, maxIter, 0, 0};
+    return ctx.dispatch(*k,
+        {bx.handle(), by.handle(), bw.handle(), bo.handle(),
+         bm.handle(), bp0.handle(), blo.handle(), bhi.handle(),
+         bpar.handle(), bcost.handle()},
+        &pc, 16, nc);
+}
+
+} // namespace
+
+bool lmFit(Context& ctx, const LmFitInput& in,
+           std::span<double> paramsOut, std::span<double> costOut) {
     const uint32_t nc = uint32_t(in.model.size());
     const uint32_t np = uint32_t(in.xs.size());
     if (nc == 0 || np == 0 || in.ptOff.size() != size_t(nc) + 1 ||
@@ -667,13 +704,6 @@ bool lmFitDepol(Context& ctx, const LmDepolInput& in,
             in.ptOff[c + 1] > np)
             return false;
     if (!gpuReady(ctx)) return false;
-    const Kernel* k = ctx.kernel(
-        "lmfit",
-        std::string("#version 450\n"
-                    "#extension GL_ARB_gpu_shader_fp64 : require\n") +
-            kernels::lmModel + kernels::lmFitKernel,
-        10, 16);
-    if (!k) return false;
 
     auto upF64 = [&](std::span<const double> s) {
         core::Buffer b = makeBuffer(ctx, vk::DeviceSize(s.size()) * 8);
@@ -697,12 +727,8 @@ bool lmFitDepol(Context& ctx, const LmDepolInput& in,
     core::Buffer bpar = makeBuffer(ctx, vk::DeviceSize(nc) * 5 * 8);
     core::Buffer bcost = makeBuffer(ctx, vk::DeviceSize(nc) * 8);
 
-    struct { uint32_t nc, maxIter, p0, p1; } pc{nc, in.maxIter, 0, 0};
-    bool ok = ctx.dispatch(*k,
-        {bx.handle(), by.handle(), bw.handle(), bo.handle(),
-         bm.handle(), bp0.handle(), blo.handle(), bhi.handle(),
-         bpar.handle(), bcost.handle()},
-        &pc, 16, nc);
+    bool ok = devLmFit(ctx, bx, by, bw, bo, bm, bp0, blo, bhi,
+                       nc, np, in.maxIter, bpar, bcost);
     if (!ok) return false;
     download(ctx, bpar,
              std::span<std::byte>(
@@ -712,6 +738,93 @@ bool lmFitDepol(Context& ctx, const LmDepolInput& in,
              std::span<std::byte>(
                  reinterpret_cast<std::byte*>(costOut.data()),
                  costOut.size() * 8));
+}
+
+bool lmFitBuffers(Context& ctx, const core::Buffer& xs, uint32_t npts,
+                  const core::Buffer& ys, const core::Buffer& ws,
+                  const core::Buffer& ptOff, uint32_t nc,
+                  const core::Buffer& model, const core::Buffer& p0,
+                  const core::Buffer& lo, const core::Buffer& hi,
+                  uint32_t maxIter, core::Buffer& paramsOut,
+                  core::Buffer& costOut) {
+    if (nc == 0 || npts == 0 || !gpuReady(ctx)) return false;
+    // Buffer-size validation (contents are the caller's contract,
+    // same as the other device ops).
+    if (xs.size() < vk::DeviceSize(npts) * 8 ||
+        ys.size() < vk::DeviceSize(npts) * 8 ||
+        ws.size() < vk::DeviceSize(npts) * 8 ||
+        ptOff.size() < vk::DeviceSize(nc + 1) * 4 ||
+        model.size() < vk::DeviceSize(nc) * 4 ||
+        p0.size() < vk::DeviceSize(nc) * 5 * 8 ||
+        lo.size() < vk::DeviceSize(nc) * 5 * 8 ||
+        hi.size() < vk::DeviceSize(nc) * 5 * 8 ||
+        paramsOut.size() < vk::DeviceSize(nc) * 5 * 8 ||
+        costOut.size() < vk::DeviceSize(nc) * 8)
+        return false;
+    // ptOff content check only when host-mapped (no GPU stall).
+    if (ptOff.mappedData()) {
+        const uint32_t* off =
+            static_cast<const uint32_t*>(ptOff.mappedData());
+        for (uint32_t c = 0; c < nc; ++c)
+            if (off[c + 1] <= off[c] + 2 || off[c + 1] > npts)
+                return false;
+    }
+    return devLmFit(ctx, xs, ys, ws, ptOff, model, p0, lo, hi,
+                    nc, npts, maxIter, paramsOut, costOut);
+}
+
+// ── bucketed statistics ───────────────────────────────────────────
+
+bool bucketStatsF64(Context& ctx, const core::Buffer& xs, uint32_t n,
+                    const core::Buffer& vals, const core::Buffer& edges,
+                    uint32_t m, core::Buffer& statsOut) {
+    if (m == 0) return true;
+    if (!gpuReady(ctx) || !ctx.fp64Atomics()) return false;
+    const Kernel* ki = ctx.kernel("bstat_i", kernels::bucketStatsInit,
+                                  1, 16);
+    const Kernel* ka = ctx.kernel("bstat_a", kernels::bucketStatsAccum,
+                                  4, 16);
+    if (!ki || !ka) return false;
+    if (statsOut.handle() == VK_NULL_HANDLE)
+        statsOut = makeBuffer(ctx, vk::DeviceSize(m) * 4 * 8);
+    struct { uint32_t m, p0, p1, p2; } pci{m, 0, 0, 0};
+    if (!ctx.dispatch(*ki, {statsOut.handle()}, &pci, 16, groups1D(m)))
+        return false;
+    struct { uint32_t n, m, p0, p1; } pca{n, m, 0, 0};
+    return ctx.dispatch(*ka,
+        {xs.handle(), vals.handle(), edges.handle(), statsOut.handle()},
+        &pca, 16, groups1D(n));
+}
+
+bool bucketStats(Context& ctx, std::span<const double> xs,
+                 std::span<const double> vals,
+                 std::span<const double> edges,
+                 std::span<BucketStats> statsOut) {
+    if (xs.size() != vals.size() || edges.size() < 2 ||
+        statsOut.size() + 1 != edges.size() ||
+        xs.size() > UINT32_MAX || statsOut.size() > UINT32_MAX)
+        return false;
+    const uint32_t n = uint32_t(xs.size());
+    const uint32_t m = uint32_t(statsOut.size());
+    return withFallback(ctx,
+        [&] {
+            core::Buffer xb = stageIn(ctx, xs);
+            core::Buffer vb = stageIn(ctx, vals);
+            core::Buffer eb = stageIn(ctx, edges);
+            core::Buffer sb = stageOut<double>(ctx, size_t(m) * 4);
+            if (!bucketStatsF64(ctx, xb, n, vb, eb, m, sb)) return false;
+            std::vector<std::byte> raw(size_t(m) * 4 * 8);
+            if (!download(ctx, sb, raw)) return false;
+            const double* d = reinterpret_cast<const double*>(raw.data());
+            for (uint32_t b = 0; b < m; ++b) {
+                statsOut[b].count = d[b * 4];
+                statsOut[b].sum   = d[b * 4 + 1];
+                statsOut[b].min   = d[b * 4 + 2];
+                statsOut[b].max   = d[b * 4 + 3];
+            }
+            return true;
+        },
+        [&] { cpu::bucketStats(xs, vals, edges, statsOut); });
 }
 
 } // namespace volcano::compute

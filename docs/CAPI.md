@@ -26,7 +26,9 @@ Versioned (`vp_api_version`), opaque handles, `vp_result` error codes,
 | `vp_context_create(w, h)` | headless context (one Vulkan device + renderer) |
 | `vp_figure_create()` | figure with one full-canvas axes |
 | `vp_plot_line` / `vp_plot_scatter` | series from `float*` arrays |
+| `vp_plot_line_d` | series from `double*` pairs; `x0` origin subtracted before the f32 cast (epoch-safe timestamps) |
 | `vp_set_title/xlabel/ylabel/grid` | axes annotations |
+| `vp_set_legend` / `vp_set_legend_loc` | legend on/off + placement; labeled plots (`label` arg) become entries |
 | `vp_savefig_png(path)` | render + PNG encode to file |
 | `vp_render_rgba(...)` | render + malloc'd RGBA8 buffer (`vp_free_buffer`) |
 
@@ -61,8 +63,13 @@ already dependencies of `libvolcanocapi.so`'s link interface.
 ## Scope notes
 
 - **Compute kernels** (median/mask/reduction/scan/compact/searchsorted,
-  issue #10) are exposed: `vp_compute_*` span ops (host arrays with CPU
-  fallback), `vp_cbuf_*` device buffers, and `vp_cop_*` device-resident
-  ops. See `docs/COMPUTE.md`.
+  radix sort + keep-last dedup, batched LM fit, bucketed f64 stats —
+  issues #10–#12) are exposed: `vp_compute_*` span ops (host arrays
+  with CPU fallback), `vp_cbuf_*` device buffers, and `vp_cop_*`
+  device-resident ops. `vp_compute_lm_fit` fits `nc` curves in one
+  dispatch (model registry 0–7, params padded to 5; see
+  `docs/COMPUTE.md`). `vp_compute_bucket_stats_f64` produces per-bucket
+  {count,sum,min,max} and needs fp64 SSBO atomics on the device.
+  See `docs/COMPUTE.md`.
 - Plot coverage starts with line/scatter; additional `vp_plot_*`
   entry points follow the pybind surface as needed.
