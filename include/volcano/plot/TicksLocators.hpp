@@ -96,6 +96,10 @@ public:
     /// mpl `min_n_ticks`: relax the step until ≥ n ticks are emitted.
     void setMinNTicks(int n) { minNTicks_ = n < 1 ? 1 : n; }
     [[nodiscard]] int minNTicks() const { return minNTicks_; }
+    /// mpl Axes3D._raw_ticks shrinks raw_step by 23/24 on 3D axes
+    /// (automargin compensation). Scale applied to raw_step; 1.0 default.
+    void setRawStepScale(double s) { rawStepScale_ = s; }
+    [[nodiscard]] double rawStepScale() const { return rawStepScale_; }
     /// mpl MaxNLocator.view_limits: 'round_numbers' expands the padded
     /// range to the outer edge ticks of _raw_ticks.
     [[nodiscard]] std::pair<float, float>
@@ -109,6 +113,7 @@ private:
     std::vector<float> steps_{1, 1.5f, 2, 2.5f, 3, 4, 5, 6, 8, 10};
     bool integer_ = false;
     bool symmetric_ = false;
+    double rawStepScale_ = 1.0;
     std::string prune_;   ///< "", "lower", "upper" or "both"
     int minNTicks_ = 2;
 };

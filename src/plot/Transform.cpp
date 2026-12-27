@@ -330,7 +330,111 @@ std::array<float, 16> Camera3D::projectionMatrix() const noexcept {
     };
 }
 
+namespace {
+
+std::array<float, 16> mat4Mul(const std::array<float, 16>& a,
+                              const std::array<float, 16>& b) {
+    std::array<float, 16> out{};
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+            float s = 0;
+            for (int k = 0; k < 4; ++k) s += a[i*4+k] * b[k*4+j];
+            out[i*4+j] = s;
+        }
+    return out;
+}
+
+} // namespace
+
+namespace {
+
+// matplotlib art3d._norm_angle: normalize degrees to (-180, 180].
+float normAngle(float deg) noexcept {
+    float a = std::fmod(deg + 360.0f, 360.0f);
+    if (a < 0.0f) a += 360.0f;
+    if (a > 180.0f) a -= 360.0f;
+    return a;
+}
+
+} // namespace
+
 std::array<float, 16> Camera3D::viewProjection() const noexcept {
+    if (std::isfinite(elevDeg) && std::isfinite(azimDeg)) {
+        // matplotlib Axes3D.get_proj (axes3d.py + proj3d.py), evaluated
+        // in centered-box coordinates and folded into VP's NDC [-1,1].
+        constexpr float kDeg = float(M_PI) / 180.0f;
+        // set_box_aspect default: (4,4,3) * 1.8294640721620434*25/24 / |(4,4,3)|
+        constexpr float kBa = 1.8294640721620434f * (25.0f / 24.0f)
+                            / std::sqrt(41.0f);
+        const Point3D ba{4.0f * kBa, 4.0f * kBa, 3.0f * kBa};
+        // world_transformation with pb_aspect, recentered on the box:
+        // data [min,max] → [-ba/2, +ba/2] per axis.
+        auto sc = [](float lo, float hi, float box) {
+            return lo < hi ? box / (hi - lo) : 1.0f;
+        };
+        const float sx = sc(dataMin.x, dataMax.x, ba.x);
+        const float sy = sc(dataMin.y, dataMax.y, ba.y);
+        const float sz = sc(dataMin.z, dataMax.z, ba.z);
+        const std::array<float, 16> W{
+            sx, 0, 0, -(dataMin.x + dataMax.x) * 0.5f * sx,
+            0, sy, 0, -(dataMin.y + dataMax.y) * 0.5f * sy,
+            0, 0, sz, -(dataMin.z + dataMax.z) * 0.5f * sz,
+            0, 0, 0, 1};
+
+        // _calc_view_axes: eye dir ps, view axes u/v/w, vertical axis z.
+        // mpl _norm_angles elev and roll before use (axes3d.py:1920-1921);
+        // azim enters only through periodic sin/cos so it needs no norm.
+        const float e = elevDeg * kDeg, a = azimDeg * kDeg;
+        const float r = normAngle(rollDeg) * kDeg;
+        Point3D w{std::cos(e) * std::cos(a), std::cos(e) * std::sin(a),
+                  std::sin(e)};
+        Point3D V{0, 0,
+                  std::fabs(normAngle(elevDeg)) * kDeg > float(M_PI_2)
+                      ? -1.0f : 1.0f};
+        Point3D u = cross(V, w);
+        if (u.x*u.x + u.y*u.y + u.z*u.z < 1e-12f) u = {1, 0, 0};
+        normalize(u);
+        Point3D v = cross(w, u);
+        if (r != 0.0f) {
+            // proj3d._view_axes: rotate u,v by -roll about w. With
+            // v = w×u this reduces to u' = u·cos r − v·sin r,
+            // v' = v·cos r + u·sin r.
+            const float cr = std::cos(r), sr = std::sin(r);
+            Point3D u2{u.x*cr - v.x*sr, u.y*cr - v.y*sr, u.z*cr - v.z*sr};
+            v = {v.x*cr + u.x*sr, v.y*cr + u.y*sr, v.z*cr + u.z*sr};
+            u = u2;
+        }
+        const Point3D E{target.x + dist * w.x, target.y + dist * w.y,
+                        target.z + dist * w.z};
+        // _view_transformation_uvw(u, v, w, E): rows are the axes,
+        // translation -E.
+        const std::array<float, 16> Vm{
+            u.x, u.y, u.z, -(u.x*E.x + u.y*E.y + u.z*E.z),
+            v.x, v.y, v.z, -(v.x*E.x + v.y*E.y + v.z*E.z),
+            w.x, w.y, w.z, -(w.x*E.x + w.y*E.y + w.z*E.z),
+            0, 0, 0, 1};
+        // _persp_transformation(-dist, dist, focal=1): b=0, c=-dist.
+        const std::array<float, 16> Pm{
+            1, 0, 0, 0,
+            0, 1, 0, 0,
+            0, 0, 0, -dist,
+            0, 0, -1, 0};
+        const auto M = mat4Mul(Pm, mat4Mul(Vm, W));
+        // mpl maps projected (tx, ty) through viewLim
+        // (-0.95/dist, 0.9/dist) onto the axes rect. Fold that affine
+        // map into clip space: VP wants cx/cw = ndc_x (y-up) and the
+        // -cy/cw flip in projectPoint3D to yield ndc_y.
+        const float alpha = 2.0f * dist / 1.85f;
+        const float beta = 1.9f / 1.85f - 1.0f;
+        std::array<float, 16> out{};
+        for (int j = 0; j < 4; ++j) {
+            out[0*4+j] = alpha * M[0*4+j] + beta * M[3*4+j];
+            out[1*4+j] = -alpha * M[1*4+j] - beta * M[3*4+j];
+            out[2*4+j] = M[2*4+j];
+            out[3*4+j] = M[3*4+j];
+        }
+        return out;
+    }
     auto v = viewMatrix();
     auto p = projectionMatrix();
     std::array<float, 16> out{};
@@ -346,12 +450,16 @@ std::array<float, 16> Camera3D::viewProjection() const noexcept {
 Camera3D Camera3D::viewInit(float elevDeg, float azimDeg, float rollDeg,
                             Point3D target, float dist) noexcept {
     constexpr float kDeg = float(M_PI) / 180.0f;
-    float e = elevDeg * kDeg, a = azimDeg * kDeg, r = rollDeg * kDeg;
+    float e = elevDeg * kDeg, a = azimDeg * kDeg;
+    float r = normAngle(rollDeg) * kDeg;
     // mpl axes3d: eye = R + dist * [cos e·cos a, cos e·sin a, sin e].
     Point3D w{std::cos(e) * std::cos(a), std::cos(e) * std::sin(a),
               std::sin(e)};                      // center → eye
-    // Vertical axis flips when looking from below (mpl _calc_view_axes).
-    Point3D V{0, 0, std::fabs(e) > float(M_PI_2) ? -1.0f : 1.0f};
+    // Vertical axis flips when looking from below (mpl _calc_view_axes,
+    // which _norm_angles elev first).
+    Point3D V{0, 0,
+              std::fabs(normAngle(elevDeg)) * kDeg > float(M_PI_2)
+                  ? -1.0f : 1.0f};
     Point3D u = cross(V, w);                     // screen-right
     if (u.x*u.x + u.y*u.y + u.z*u.z < 1e-12f)
         u = {1, 0, 0};                           // looking straight down/up
@@ -372,6 +480,7 @@ Camera3D Camera3D::viewInit(float elevDeg, float azimDeg, float rollDeg,
     cam.elevDeg = elevDeg;
     cam.azimDeg = azimDeg;
     cam.rollDeg = rollDeg;
+    cam.dist = dist;
     return cam;
 }
 

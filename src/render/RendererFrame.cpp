@@ -126,7 +126,8 @@ void Renderer::renderFrameSubset(plot::Figure& figure, DrawSubset subset) {
             if (!plot->visible) continue;  // mpl set_visible(False)
             if (subset == DrawSubset::StaticOnly && plot->animated) continue;
             if (subset == DrawSubset::AnimatedOnly && !plot->animated) continue;
-            const_cast<plot::IPlot*>(plot)->draw(cmd, *this, *p->axes, rect);
+            const_cast<plot::IPlot*>(plot)->draw(cmd, *this, *p->axes,
+                                                 plot->drawRect(rect));
         }
 
         if (subset != DrawSubset::AnimatedOnly && gridOn &&

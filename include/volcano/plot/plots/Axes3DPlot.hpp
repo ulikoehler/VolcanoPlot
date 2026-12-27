@@ -9,34 +9,42 @@ namespace volcano::plot {
 
 /// Configuration for the 3D axes box (matplotlib mplot3d panes).
 struct Axes3DConfig {
-    /// Pane face color (matplotlib default pane color ~0.95 gray).
-    Color paneColor = Color::fromRgba8(242, 242, 242, 255);
-    /// Box edge / pane border color.
-    Color edgeColor = Color::fromRgba8(160, 160, 160, 255);
+    /// Pane face colors — matplotlib axes3d.{x,y,z}axis.panecolor
+    /// (0.95/0.9/0.925 gray at alpha 0.5), one per box axis.
+    Color paneColorX = Color::fromRgba8(242, 242, 242, 128);
+    Color paneColorY = Color::fromRgba8(230, 230, 230, 128);
+    Color paneColorZ = Color::fromRgba8(236, 236, 236, 128);
+    /// Box edge / pane border color. matplotlib sets the pane edgecolor
+    /// equal to the facecolor, so pane boundaries are invisible — the
+    /// default here is a faint tone for standalone (non-mpl) use.
+    Color edgeColor = Color::fromRgba8(200, 200, 200, 255);
     /// Axis line + tick mark color (the three edges carrying ticks;
     /// matplotlib draws these darker than the pane edges).
     Color axisColor = Color::black();
-    /// Pane gridline color.
-    Color gridColor = Color::fromRgba8(178, 178, 178, 255);
+    /// Pane gridline color (matplotlib grid.color = #b0b0b0).
+    Color gridColor = Color::fromRgba8(176, 176, 176, 255);
     /// Tick label color.
     Color labelColor = Color::black();
-    /// Edge/grid line width (px).
-    float lineWidth = 1.0f;
+    /// Edge/grid/axis line width in points (matplotlib 0.8).
+    float lineWidth = 0.8f;
     /// Draw pane fills, pane gridlines, box edges, tick labels.
+    /// `edges` defaults off: matplotlib's pane edgecolor equals the
+    /// facecolor, so mplot3d has no visible box-edge strokes.
     bool panes = true;
     bool grid = true;
-    bool edges = true;
+    bool edges = false;
     bool tickLabels = true;
     /// Number of tick bins per axis (matplotlib AutoLocator nbins=9).
     int tickBins = 9;
-    /// Tick mark length and label offset, in NDC units (~2/axes-span).
-    float tickSize = 0.018f;
-    float labelPad = 0.05f;
-    /// Axis labels (matplotlib set_xlabel/set_ylabel/set_zlabel). Drawn
-    /// centered on the corresponding tick edge, offset outward past the
-    /// tick labels by axisLabelPad (NDC).
+    /// mpl xtick.major.pad (points) — tick labels sit this far plus
+    /// mpl's +8pt constant beyond the axis edge (axis3d.py
+    /// _get_updated_ticks).
+    float tickPad = 3.5f;
+    /// Axis labels (matplotlib set_xlabel/set_ylabel/set_zlabel).
     std::string xLabel, yLabel, zLabel;
-    float axisLabelPad = 0.10f;
+    /// mpl axes.labelpad (points) — axis labels sit this far plus
+    /// mpl's +21pt constant beyond the axis edge.
+    float axisLabelPad = 4.0f;
     /// mpl set_xticks/set_yticks/set_zticks: explicit tick values per
     /// axis (empty → MaxNLocator auto). Parallel label vectors override
     /// the formatted text when non-empty (mpl labels= kwarg).
@@ -65,14 +73,15 @@ public:
     /// The data range the box spans (raw autoscale union, unmargined).
     [[nodiscard]] const Viewport& range() const noexcept { return range_; }
     /// The range the box actually displays: `range_` padded by the
-    /// axes autoscale margins (xmargin/ymargin/zmargin) on every axis
-    /// that is not manually limited — mpl get_*lim / get_w_lims and
-    /// the camera data box all see this.
+    /// axes autoscale margins (xmargin/ymargin/zmargin) plus mpl's
+    /// 1/48 view margin on every axis that is not manually limited —
+    /// mpl get_*lim / get_w_lims and the camera data box all see this.
     [[nodiscard]] Viewport displayRange() const;
     /// matplotlib set_zlim-style update: replace the data range and
     /// re-derive box geometry on the next prepare(). `manual` marks the
-    /// given axes as explicitly limited (no autoscale margin, and
-    /// cameraFor3D stops unioning them).
+    /// given axes as explicitly limited (cameraFor3D stops unioning
+    /// them; mpl _set_lim3d applies no view margin while
+    /// axes3d.automargin stays at its False default).
     void setRange(const Viewport& v, bool manualX = false,
                   bool manualY = false, bool manualZ = false) {
         range_ = v;
@@ -103,18 +112,32 @@ public:
     void setZLabel(std::string s) { config_.zLabel = std::move(s); invalidate(); }
 
 private:
-    struct TickLabel { float x, y; std::string text; };
+    /// A tick/axis label anchor in view-limit space, resolved to pixels
+    /// in draw() where the axes rect (and hence mpl's deltas_per_point)
+    /// is known. `p` is the pre-offset position (mpl _move_from_center
+    /// input); `axis` is the masked-out axis index; `off` is mpl's
+    /// (pad + 8) or (labelpad + 21) point offset.
+    struct LabelAnchor {
+        float p[3];
+        uint8_t axis;
+        float off;
+        bool axisLabel;
+        float rotation = 0.0f;  // VP radians, y-down clockwise
+        std::string text;
+    };
 
     /// Drop cached box geometry — the next prepare() rebuilds it.
     void invalidate() {
         prepared_ = false;
         paneTris_.clear();
-        lineSegs_.clear();
+        gridSegs_.clear();
+        edgeSegs_.clear();
         axisSegs_.clear();
-        labels_.clear();
+        anchors_.clear();
     }
 
     Camera3D camera_;
+    /// Raw data union (mpl dataLim) — displayRange() derives the view.
     Viewport range_;
     Axes3DConfig config_;
     bool manualX_ = false, manualY_ = false, manualZ_ = false;
@@ -123,12 +146,18 @@ private:
     /// Raw world-space pane fills / grid+box edges — projected by the
     /// renderer (vertex shader on capable backends, CPU otherwise).
     std::vector<Point3D> paneTris_;
-    std::vector<Point3D> lineSegs_;
-    std::vector<Point2D> axisSegs_;  // tick edges + tick marks (axisColor)
+    std::vector<Point3D> gridSegs_;   // pane gridlines (gridColor)
+    std::vector<Point3D> edgeSegs_;   // 12 box edges (edgeColor)
+    std::vector<Point2D> axisSegs_;  // axis lines + tick marks (axisColor)
     std::array<float, 16> vp_{};
-    std::vector<TickLabel> labels_;
+    /// mpl _calc_centers_deltas: view-limit centers and the 0.08-scaled
+    /// per-axis deltas used by tick/label offsets.
+    float centers_[3]{};
+    float deltas_[3]{};
+    std::vector<LabelAnchor> anchors_;
     std::unique_ptr<render::primitives::FillRenderer> fillRenderer_;
-    std::unique_ptr<render::primitives::LineSegmentRenderer> lineRenderer_;
+    std::unique_ptr<render::primitives::LineSegmentRenderer> gridRenderer_;
+    std::unique_ptr<render::primitives::LineSegmentRenderer> edgeRenderer_;
     std::unique_ptr<render::primitives::LineSegmentRenderer> axisRenderer_;
     bool prepared_ = false;
 };

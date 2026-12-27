@@ -8,6 +8,7 @@
 #include "volcano/plot/Style.hpp"
 
 
+#include <algorithm>
 #include <array>
 #include <map>
 #include <memory>
@@ -85,6 +86,16 @@ public:
     /// suppresses the 2D spine rectangle and axis tick labels since
     /// mplot3d draws its own box/panes instead.
     [[nodiscard]] virtual bool is3D() const { return false; }
+    /// mpl Axes3D.apply_aspect renders 3D content into a square region
+    /// (centered within the axes rect). Returns the rect a plot should
+    /// actually draw into; identity for 2D plots.
+    [[nodiscard]] Rect2D drawRect(Rect2D r) const {
+        if (!is3D() || r.width == r.height) return r;
+        const int32_t s = int32_t(std::min(r.width, r.height));
+        return {r.x + (int32_t(r.width) - s) / 2,
+                r.y + (int32_t(r.height) - s) / 2,
+                uint32_t(s), uint32_t(s)};
+    }
     /// Mutable camera for 3D plots — used by interactive 3D rotation
     /// (Navigation drags update every 3D plot's camera on an axes).
     [[nodiscard]] virtual Camera3D* camera3D() noexcept { return nullptr; }

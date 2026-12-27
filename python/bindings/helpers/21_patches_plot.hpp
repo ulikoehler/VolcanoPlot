@@ -11,7 +11,8 @@ inline plot::Camera3D cameraFor3D(PyAxes& a, const plot::Viewport& v) {
         if (!box) continue;
         // Union the new data range into the box (mpl 3D autoscaled box).
         // Manually limited axes keep their limits (mpl set_*lim3d turns
-        // autoscale off for that axis).
+        // autoscale off for that axis); displayRange() applies the mpl
+        // margins + 1/48 view margin on top.
         auto vr = box->range();
         auto uni = [](plot::Range& r, const plot::Range& o) {
             r.min = std::min(r.min, o.min); r.max = std::max(r.max, o.max);
@@ -20,10 +21,11 @@ inline plot::Camera3D cameraFor3D(PyAxes& a, const plot::Viewport& v) {
         if (!box->manualY()) uni(vr.y, v.y);
         if (!box->manualZ()) uni(vr.z, v.z);
         box->setRange(vr, box->manualX(), box->manualY(), box->manualZ());
+        const auto& dr = box->displayRange();
         for (auto& q : a.ax->plots())
             if (auto* cam = q->camera3D()) {
-                cam->dataMin = {vr.x.min, vr.y.min, vr.z.min};
-                cam->dataMax = {vr.x.max, vr.y.max, vr.z.max};
+                cam->dataMin = {dr.x.min, dr.y.min, dr.z.min};
+                cam->dataMax = {dr.x.max, dr.y.max, dr.z.max};
             }
         return *box->camera3D();
     }

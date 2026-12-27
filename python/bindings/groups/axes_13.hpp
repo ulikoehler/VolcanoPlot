@@ -66,7 +66,10 @@ inline void axes_013(py::class_<PyAxes>& cls_axes_1) {
                      auto vr = range3(xv, yv, zv);
                      plot::Scatter3DConfig cfg;
                      if (auto c = parseColor(color); c.a > 0) cfg.color = c;
-                     cfg.size = s; cfg.depthshade = depthshade;
+                     // mpl s: marker area in pt² → diameter px =
+                     // sqrt(s)·dpi/72 (same conversion as 2D scatter).
+                     cfg.size = std::sqrt(std::max(s, 0.0f)) * pt2px(*a.ax);
+                     cfg.depthshade = depthshade;
                      cfg.label = label;
                      auto p = std::make_unique<plot::Scatter3D>(std::move(xv),
                          std::move(yv), std::move(zv), std::move(cfg));

@@ -295,9 +295,11 @@ TEST(Scatter3DRegression, DepthshadeFadesFarPoints) {
     EXPECT_LT(on, off) << "depthshade should fade far markers";
 }
 
-TEST(Scatter3DRegression, ViewInitMatchesEyeTarget) {
-    // mpl view_init: elev=0, azim=0 → eye on +x axis; camera should equal
-    // an equivalent explicit eye/target camera.
+TEST(Scatter3DRegression, ViewInitAnglePeriodic) {
+    // mpl view_init: the camera is an (elev, azim, roll) spec projected
+    // through Axes3D.get_proj — it is NOT equivalent to an explicit
+    // eye/target lookAt camera. Angles are periodic (and _norm_angle'd
+    // like mpl), so equivalent spellings must give identical images.
     auto s = makeSphere(8);
     auto renderCam = [&](const Camera3D& cam) {
         Fig3D cf(256);
@@ -312,23 +314,24 @@ TEST(Scatter3DRegression, ViewInitMatchesEyeTarget) {
         cf.axes->addPlot(std::move(plot));
         return cf.render();
     };
-    auto c1 = Camera3D::viewInit(0.0f, 0.0f, 0.0f, {0,0,0}, 5.0f);
-    Camera3D c2{{5, 0, 0}, {0, 0, 0}, {0, 0, 1}};
-    auto img1 = renderCam(c1), img2 = renderCam(c2);
-    size_t diff = 0;
-    for (uint32_t y = 0; y < 256; ++y)
-        for (uint32_t x = 0; x < 256; ++x)
-            if (!img1.get(x, y).approx(img2.get(x, y), 30)) ++diff;
-    EXPECT_LT(diff, 256u) << "viewInit(0,0) should match eye=(d,0,0)";
+    auto diffCount = [](const Image& a, const Image& b) {
+        size_t diff = 0;
+        for (uint32_t y = 0; y < a.height(); ++y)
+            for (uint32_t x = 0; x < a.width(); ++x)
+                if (!a.get(x, y).approx(b.get(x, y), 30)) ++diff;
+        return diff;
+    };
+    auto img0 = renderCam(Camera3D::viewInit(30.0f, -60.0f, 0.0f, {0,0,0}, 5.0f));
+    // azim +360, elev +360, roll +360 all describe the same camera.
+    auto imgPer = renderCam(
+        Camera3D::viewInit(390.0f, 300.0f, 360.0f, {0,0,0}, 5.0f));
+    EXPECT_LT(diffCount(img0, imgPer), 256u)
+        << "viewInit angles should be periodic mod 360";
 
-    // Different elevation must change the image.
-    auto c3 = Camera3D::viewInit(60.0f, 0.0f, 0.0f, {0,0,0}, 5.0f);
-    auto img3 = renderCam(c3);
-    bool anyDiff = false;
-    for (uint32_t y = 0; y < 256 && !anyDiff; ++y)
-        for (uint32_t x = 0; x < 256; ++x)
-            if (!img1.get(x, y).approx(img3.get(x, y), 30)) { anyDiff = true; break; }
-    EXPECT_TRUE(anyDiff) << "elev=60 should differ from elev=0";
+    // A genuinely different elevation must change the image.
+    auto img3 = renderCam(Camera3D::viewInit(60.0f, -60.0f, 0.0f, {0,0,0}, 5.0f));
+    EXPECT_GT(diffCount(img0, img3), 256u)
+        << "elev=60 should differ from elev=30";
 }
 
 TEST(Scatter3DRegression, ViewInitRollRotates) {

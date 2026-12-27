@@ -182,7 +182,7 @@ std::vector<float> MaxNLocator::rawTicks(double vmin, double vmax) const {
         });
     if (steps.empty()) steps.push_back(scale > 0 ? scale : 1.0);
 
-    double rawStep = (vmaxS - vminS) / nbins;
+    double rawStep = (vmaxS - vminS) / nbins * rawStepScale_;
     // mpl: smallest step >= raw_step, else the largest step.
     size_t istep = steps.size() - 1;
     for (size_t i = 0; i < steps.size(); ++i)

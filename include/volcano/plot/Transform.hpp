@@ -349,6 +349,9 @@ struct Camera3D {
     /// camera was built from explicit eye/target. Interactive rotation
     /// reads/updates these.
     float elevDeg = NAN, azimDeg = NAN, rollDeg = 0.0f;
+    /// Camera distance from the orbit center (mpl Axes3D._dist, default
+    /// 10). Only meaningful for viewInit cameras.
+    float dist = 10.0f;
 
     /// Compute view matrix (row-major 4x4).
     [[nodiscard]] std::array<float, 16> viewMatrix() const noexcept;

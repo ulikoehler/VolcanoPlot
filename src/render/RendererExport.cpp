@@ -63,7 +63,7 @@ std::optional<std::array<float, 4>> Renderer::measureContentBounds(
             for (auto* p : plots)
                 if (p->visible)
                     const_cast<plot::IPlot*>(p)->draw(cmd, *this, axes,
-                                                      axes.rect);
+                                                      p->drawRect(axes.rect));
             backend_.endFrame();
             backend_.setClearColor(1.0f, 1.0f, 1.0f, 1.0f);
             rgba = backend_.readbackRgba8();
@@ -140,7 +140,7 @@ bool Renderer::savefigVector(plot::Figure& figure,
             for (auto* p : plots)
                 if (p->visible)
                     const_cast<plot::IPlot*>(p)->draw(cmd, *this, axes,
-                                                      axes.rect);
+                                                      p->drawRect(axes.rect));
             backend_.endFrame();
             backend_.setClearColor(1.0f, 1.0f, 1.0f, 1.0f);
             rgba = backend_.readbackRgba8();
