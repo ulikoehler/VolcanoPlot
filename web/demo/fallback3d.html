@@ -1,0 +1,98 @@
+<!doctype html>
+<html><body>
+<canvas id="c" width="640" height="480" style="width:640px;height:480px"></canvas>
+<script>
+// Simulate a no-WebGPU browser before the bundle loads.
+Object.defineProperty(navigator, 'gpu', { value: undefined });
+</script>
+<script type="module">
+import { createCanvas } from '/dist/bundle.mjs';
+import VolcanoPlot from '/dist/volcanoplot.js';
+
+const stats = px => {
+    let nonWhite = 0, viridis = 0, dark = 0;
+    for (let i = 0; i < px.length; i += 4) {
+        const r = px[i], g = px[i+1], b = px[i+2];
+        if (r < 245 || g < 245 || b < 245) nonWhite++;
+        // viridis-ish: strong green or purple-blue, not gray
+        if ((g > 120 && b > 60 && r < 150) ||
+            (b > 100 && r > 60 && g < 120)) viridis++;
+        if (r < 100 && g < 100 && b < 100) dark++;
+    }
+    return { nonWhite, viridis, dark, total: px.length / 4 };
+};
+const grab = async (vp, key, out) => {
+    const px = await vp.capture();
+    out[key] = stats(px);
+    // also stash a PNG dataURL for visual inspection
+    const cv = document.createElement('canvas');
+    cv.width = vp.canvas.width; cv.height = vp.canvas.height;
+    const c = cv.getContext('2d');
+    const img = c.createImageData(cv.width, cv.height);
+    img.data.set(px); c.putImageData(img, 0, 0);
+    (window.vpPngs ??= {})[key] = cv.toDataURL('image/png');
+};
+
+window.vpDone = (async () => {
+    const vp = await createCanvas(document.getElementById('c'), VolcanoPlot);
+    window.vp = vp;
+    const out = {};
+
+    // 1. surface — DrawSurface (indexed mesh or vertex-pull grid)
+    const W = 20, H = 20, vals = new Float32Array(W * H);
+    for (let j = 0; j < H; j++)
+        for (let i = 0; i < W; i++)
+            vals[j * W + i] = Math.sin(i * 0.4) * Math.cos(j * 0.4) +
+                              0.3 * Math.sin(i * j * 0.05);
+    vp.surface(vals, W, H);
+    await grab(vp, 'surface', out);
+
+    // 2. scatter3d — DrawPoints3D markers
+    const n = 200, xs = new Float32Array(n), ys = new Float32Array(n),
+          zs = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+        xs[i] = Math.sin(i * 0.7); ys[i] = Math.cos(i * 0.5);
+        zs[i] = Math.sin(i * 0.3);
+    }
+    vp.scatter3d(xs, ys, zs);
+    await grab(vp, 'scatter', out);
+
+    // 3. bar3d — DrawBoxes3D instanced boxes
+    const nb = 12, bx = new Float32Array(nb), by = new Float32Array(nb),
+          bz = new Float32Array(nb), bdx = new Float32Array(nb),
+          bdy = new Float32Array(nb), bdz = new Float32Array(nb);
+    for (let i = 0; i < nb; i++) {
+        bx[i] = Math.sin(i); by[i] = Math.cos(i * 1.3); bz[i] = -1;
+        bdx[i] = 0.25; bdy[i] = 0.25; bdz[i] = 0.5 + 0.4 * Math.sin(i * 2);
+    }
+    vp.bar3d(bx, by, bz, bdx, bdy, bdz);
+    await grab(vp, 'bar3d', out);
+
+    // 4. plot3d — DrawSegs3D line through 3-D points
+    const nl = 100, lx = new Float32Array(nl), ly = new Float32Array(nl),
+          lz = new Float32Array(nl);
+    for (let i = 0; i < nl; i++) {
+        lx[i] = i / nl * 4 - 2; ly[i] = Math.sin(i * 0.15);
+        lz[i] = Math.cos(i * 0.1);
+    }
+    vp.plot3d(lx, ly, lz);
+    await grab(vp, 'plot3d', out);
+
+    // 5. trisurf — DrawTris3D (+ DepthSort if enabled)
+    const nt = 300, tx = new Float32Array(nt), ty = new Float32Array(nt),
+          tz = new Float32Array(nt);
+    for (let i = 0; i < nt; i++) {
+        const a = i * 2.399963, r = Math.sqrt(i / nt);
+        tx[i] = r * Math.cos(a); ty[i] = r * Math.sin(a);
+        tz[i] = Math.sin(tx[i] * 3) * Math.cos(ty[i] * 3);
+    }
+    vp.trisurf(tx, ty, tz);
+    await grab(vp, 'trisurf', out);
+
+    window.vpStats = out;
+    return 'ok';
+})();
+window.vpDone.then(v => { window.vpResult = v; },
+                   e => { window.vpError = String(e.stack || e); });
+</script>
+</body></html>
