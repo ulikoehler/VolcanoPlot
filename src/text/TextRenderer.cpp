@@ -28,6 +28,7 @@
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_OUTLINE_H
 #include <hb.h>
 
 // glyb headers (must be included in dependency order — glyb headers
@@ -346,11 +347,14 @@ float runAdvance(text_shaper* shaper, font_face* face,
 /// Shape `text` with `face` and render into `batch`. `penX` is the
 /// run's left edge in screen pixels — for RTL runs (negative advance)
 /// the glyph origin is placed at the run's right edge. Returns the
-/// run's advance (always positive).
+/// run's advance (always positive). When `runs` is non-null, one
+/// GlyphRun per shaped glyph is appended (pen origin mirroring
+/// text_renderer_ft::render's dx/dy accumulation).
 float shapeAndRenderRun(text_shaper* shaper, text_renderer_ft* renderer,
                         draw_list& batch, font_face* face,
                         std::string_view text, int fontSize,
-                        float penX, float y, uint32_t rgba) {
+                        float penX, float y, uint32_t rgba,
+                        std::vector<GlyphRun>* runs) {
     std::vector<glyph_shape> shapes;
     text_segment seg(std::string(text), "en", face, fontSize,
                      penX, y, rgba);
@@ -358,6 +362,16 @@ float shapeAndRenderRun(text_shaper* shaper, text_renderer_ft* renderer,
     float adv = 0.0f;
     for (const auto& s : shapes) adv += s.x_advance / 64.0f;
     if (adv < 0.0f) seg.x = penX - adv;  // RTL: origin at right edge
+    if (runs) {
+        float dx = 0.0f, dy = 0.0f;
+        for (const auto& s : shapes) {
+            runs->push_back({seg.x + dx + s.x_offset / 64.0f,
+                             seg.y + dy + s.y_offset / 64.0f,
+                             s.glyph, face, rgba});
+            dx += s.x_advance / 64.0f;
+            dy += s.y_advance / 64.0f;
+        }
+    }
     renderer->render(batch, shapes, seg);
     return std::abs(adv);
 }
@@ -1021,6 +1035,7 @@ bool TextRenderer::shapeText(std::string_view text, float x, float y,
     constexpr int font_size = kRefFontSize;
     auto* batch = static_cast<draw_list*>(batch_);
     draw_list_clear(*batch);
+    glyphRuns_.clear();
 
     // Split into lines; each line is shaped at its own offset so the
     // whole block rotates around (x, y).
@@ -1049,7 +1064,9 @@ bool TextRenderer::shapeText(std::string_view text, float x, float y,
                 pen += shapeAndRenderRun(shaper_.get(), textRenderer_.get(),
                                          *batch, r.face,
                                          line.substr(r.start, r.len),
-                                         font_size, pen, lineY, rgba);
+                                         font_size, pen, lineY, rgba,
+                                         collectGlyphRuns_
+                                             ? &glyphRuns_ : nullptr);
         }
         if (nl == std::string_view::npos) break;
         start = nl + 1;
@@ -1077,6 +1094,100 @@ std::span<const uint32_t> TextRenderer::batchIndices() const {
     auto* batch = static_cast<const draw_list*>(batch_);
     return {batch->indices.data(), batch->indices.size()};
 }
+
+namespace {
+
+/// FT_Outline_Decompose emitters appending SVG path commands to a
+/// string. Coordinates leave FreeType in 26.6 px, Y-up; they are
+/// emitted as px, Y-down (screen space), glyph-origin-relative.
+struct SvgPathSink {
+    std::string* d;
+    bool open = false;  // a contour is awaiting its closing Z
+
+    static void emitPt(std::string& s, const FT_Vector* v) {
+        s += std::format("{:.5g} {:.5g}", float(v->x) / 64.0f,
+                         -float(v->y) / 64.0f);
+    }
+    void moveTo(const FT_Vector* to) {
+        if (open) d->push_back('Z');
+        open = true;
+        d->push_back('M');
+        emitPt(*d, to);
+    }
+    void lineTo(const FT_Vector* to) {
+        d->push_back('L');
+        emitPt(*d, to);
+    }
+    void conicTo(const FT_Vector* c, const FT_Vector* to) {
+        d->push_back('Q');
+        emitPt(*d, c);
+        d->push_back(' ');
+        emitPt(*d, to);
+    }
+    void cubicTo(const FT_Vector* c1, const FT_Vector* c2,
+                 const FT_Vector* to) {
+        d->push_back('C');
+        emitPt(*d, c1);
+        d->push_back(' ');
+        emitPt(*d, c2);
+        d->push_back(' ');
+        emitPt(*d, to);
+    }
+    void finish() {
+        if (open) { d->push_back('Z'); open = false; }
+    }
+};
+
+int svgMoveTo(const FT_Vector* to, void* user) {
+    static_cast<SvgPathSink*>(user)->moveTo(to);
+    return 0;
+}
+int svgLineTo(const FT_Vector* to, void* user) {
+    static_cast<SvgPathSink*>(user)->lineTo(to);
+    return 0;
+}
+int svgConicTo(const FT_Vector* c, const FT_Vector* to, void* user) {
+    static_cast<SvgPathSink*>(user)->conicTo(c, to);
+    return 0;
+}
+int svgCubicTo(const FT_Vector* c1, const FT_Vector* c2,
+               const FT_Vector* to, void* user) {
+    static_cast<SvgPathSink*>(user)->cubicTo(c1, c2, to);
+    return 0;
+}
+
+} // namespace
+
+bool TextRenderer::glyphOutlinePath(font_face* face, uint32_t glyph,
+                                    std::string& out) {
+    out.clear();
+    if (!face) return false;
+    auto* fft = static_cast<font_face_ft*>(face);
+    FT_Face ftface = fft ? fft->ftface : nullptr;
+    if (!ftface) return false;
+    // Same size the bitmap atlas rasterizes at → 16 px reference space.
+    fft->get_metrics(kRefFontSize);
+    if (FT_Load_Glyph(ftface, FT_UInt(glyph),
+                      FT_LOAD_NO_BITMAP | FT_LOAD_NO_HINTING))
+        return false;
+    if (ftface->glyph->format != FT_GLYPH_FORMAT_OUTLINE)
+        return false;
+    FT_Outline* o = &ftface->glyph->outline;
+    if (o->n_points <= 0 || o->n_contours <= 0) return false;
+
+    SvgPathSink sink{&out};
+    FT_Outline_Funcs fns{};
+    fns.move_to = svgMoveTo;
+    fns.line_to = svgLineTo;
+    fns.conic_to = svgConicTo;
+    fns.cubic_to = svgCubicTo;
+    fns.shift = 0;
+    fns.delta = 0;
+    if (FT_Outline_Decompose(o, &fns, &sink)) return false;
+    sink.finish();
+    return !out.empty();
+}
+
 const void* TextRenderer::atlasPixels(int& w, int& h, int& depth) const {
     w = h = depth = 0;
     if (!fontManager_ || !fontFace_) return nullptr;

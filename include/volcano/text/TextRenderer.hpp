@@ -25,6 +25,18 @@ struct font_face;
 
 namespace volcano::text {
 
+/// One shaped glyph instance captured by TextRenderer::shapeText()
+/// when collectGlyphRuns() is enabled — pen origin (baseline-left) in
+/// shape space, the FreeType glyph index, the source face, and the
+/// packed RGBA8 color. Used by the web op backend to emit vector
+/// glyph outlines for SVG export.
+struct GlyphRun {
+    float ox, oy;
+    uint32_t glyph;
+    font_face* face;
+    uint32_t rgba;
+};
+
 /// Metadata read from a font file via FreeType (family/style names
 /// from the name table plus bold/italic style flags). familyName is
 /// empty when the file can't be opened as a font.
@@ -145,6 +157,9 @@ protected:
     /// the CPU atlas bitmap (needs a re-upload).
     bool atlasDirty_ = false;
     size_t shapedGlyphs_ = 0;  // glyph_map size at last shapeText()
+
+    std::vector<GlyphRun> glyphRuns_;
+    bool collectGlyphRuns_ = false;
     /// Atlas bitmap dimensions (CPU side); impls upload this to GPU.
     int atlasWidth_ = 0;
     int atlasHeight_ = 0;
@@ -175,6 +190,22 @@ protected:
     /// Shaped vertices/indices of the last shapeText() call.
     std::span<const GlyphVert> batchVertices() const;
     std::span<const uint32_t> batchIndices() const;
+
+    /// GlyphRun records of the last shapeText() call (empty unless
+    /// collectGlyphRuns() was on).
+    [[nodiscard]] const std::vector<GlyphRun>& glyphRuns() const noexcept {
+        return glyphRuns_;
+    }
+    /// Toggle GlyphRun capture during shapeText() — the Vulkan path
+    /// leaves it off (no per-glyph CPU work).
+    void setCollectGlyphRuns(bool on) noexcept { collectGlyphRuns_ = on; }
+    /// Append `glyph`'s FreeType outline for `face` to `out` as an SVG
+    /// path `d` string (M/L/Q/C commands, one subpath per contour).
+    /// Coordinates are glyph-origin-relative, Y-down, in shapeText()'s
+    /// 16 px reference space. Returns false when no outline exists
+    /// (bitmap-only glyphs, missing face, load failure).
+    bool glyphOutlinePath(font_face* face, uint32_t glyph,
+                          std::string& out);
     /// Current atlas bitmap (nullptr until a font loaded). `depth` is
     /// bytes per pixel (1 = gray, 4 = msdf/color).
     const void* atlasPixels(int& w, int& h, int& depth) const;

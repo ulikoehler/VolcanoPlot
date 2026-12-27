@@ -260,8 +260,8 @@ export class VolcanoCanvas {
 
     /** Export the last rendered frame as an SVG string — vector
      * geometry ops become <path>/<circle>/<polyline>; heatmaps embed
-     * as raster PNGs; tick-label glyph quads are skipped (text is
-     * atlas-rasterized upstream). */
+     * as raster PNGs; text renders as vector glyph outlines via the
+     * GlyphOutlines/DrawTextGlyphs ops (<defs> paths + <use>). */
     toSvg(): string {
         const ptr = this.mod._vp_framePtr(), len = this.mod._vp_frameLen();
         if (!ptr || !len) return '';

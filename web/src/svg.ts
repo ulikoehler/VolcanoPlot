@@ -1,8 +1,9 @@
 // web/src/svg.ts — vector export: replays the same VPOP op stream into
 // SVG markup. Geometry ops map to <path>/<circle>/<polyline>; heatmap
-// grids embed as raster <image> (PNG data URL); glyph quads are skipped
-// (exporting tick text as outlines would need the atlas as paths —
-// Canvas2D/SVG parity for text is a known gap). 3D ops are skipped.
+// grids embed as raster <image> (PNG data URL); tick labels render as
+// real vector glyph outlines via the GlyphOutlines/DrawTextGlyphs ops
+// (each unique glyph becomes a <defs> path reused with <use>).
+// 3D ops are skipped.
 
 import { Op, OpReader } from './interpreter.js';
 import { XformView, css } from './fallback.js';
@@ -22,13 +23,21 @@ export class SvgExporter {
     private out: string[] = [];
     private clips = new Map<string, number>();
     private nClip = 0;
+    /// "fontId:glyphIndex" → SVG path `d` (glyph-origin-relative).
+    private glyphDefs = new Map<string, string>();
+    private glyphUsed = new Set<string>();
 
     toSvg(frame: Uint8Array<ArrayBuffer>): string {
         this.out = []; this.clips.clear(); this.nClip = 0;
         this.buffers.clear(); this.textures.clear();
+        this.glyphDefs.clear(); this.glyphUsed.clear();
         const r = new OpReader(frame);
         for (const { op, p } of r.ops()) {
             if (op <= Op.ReleaseTexture) this.execResource(r, op, p);
+            else if (op === Op.GlyphOutlines)
+                this.execGlyphOutlines(r, p);
+            else if (op === Op.DrawTextGlyphs)
+                this.drawTextGlyphs(r, p);
             else if (op >= Op.TessLines) this.execCompute(r, p, op);
             else this.draw(r, op, p);
         }
@@ -37,6 +46,10 @@ export class SvgExporter {
             const [x, y, w, h] = rc.split(',').map(Number);
             defs += `<clipPath id="c${id}"><rect x="${x}" y="${y}" ` +
                     `width="${w}" height="${h}"/></clipPath>`;
+        }
+        for (const key of this.glyphUsed) {
+            const d = this.glyphDefs.get(key);
+            if (d) defs += `<path id="g${key.replace(':', '_')}" d="${d}"/>`;
         }
         const [cr, cg, cb, ca] = r.clearRGBA();
         const bg = `<rect width="100%" height="100%" fill="${hex(
@@ -123,6 +136,63 @@ export class SvgExporter {
         }
     }
 
+    /// PGlyphOutlines { BufSrc data } — blob of {u32 fontId, u32 glyph,
+    /// u32 len, utf8 path-d} records populating glyphDefs.
+    private execGlyphOutlines(r: OpReader,
+                              p: DataView<ArrayBuffer>) {
+        const b = r.bulk(p, 0);
+        const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+        const n = dv.getUint32(0, true);
+        const dec = new TextDecoder();
+        let off = 4;
+        for (let i = 0; i < n; i++) {
+            const fid = dv.getUint32(off, true);
+            const gid = dv.getUint32(off + 4, true);
+            const len = dv.getUint32(off + 8, true);
+            this.glyphDefs.set(`${fid}:${gid}`,
+                dec.decode(b.subarray(off + 12, off + 12 + len)));
+            off += 12 + len;
+        }
+    }
+
+    /// PDrawTextGlyphs {clip, ax, ay, cosR, sinR, BufSrc runs} — one
+    /// 24 B PGlyphRun {f32 ox, oy; u32 fontId, glyph, rgba, pad} per
+    /// glyph instance; origins transform like quad vertices and each
+    /// glyph reuses its <defs> path via <use>.
+    private drawTextGlyphs(r: OpReader,
+                           p: DataView<ArrayBuffer>) {
+        const clip = this.clipStart(p), CE = '</g>';
+        const ax = p.getFloat32(16, true), ay = p.getFloat32(20, true);
+        const cosR = p.getFloat32(24, true), sinR = p.getFloat32(28, true);
+        const b = r.bulk(p, 32);
+        const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+        const s = Math.hypot(cosR, sinR);
+        const rot = Math.atan2(sinR, cosR) * 180 / Math.PI;
+        const f = (v: number) => +v.toFixed(4);
+        let out = clip;
+        for (let i = 0, o = 0; o + 24 <= b.length; i++, o += 24) {
+            const ox = dv.getFloat32(o, true), oy = dv.getFloat32(o + 4, true);
+            const fid = dv.getUint32(o + 8, true),
+                  gid = dv.getUint32(o + 12, true);
+            const rgba = dv.getUint32(o + 16, true);
+            const key = `${fid}:${gid}`;
+            if (!this.glyphDefs.has(key)) continue;
+            this.glyphUsed.add(key);
+            const dx = ox - ax, dy = oy - ay;
+            const tx = ax + dx * cosR - dy * sinR;
+            const ty = ay + dx * sinR + dy * cosR;
+            const col = hex([(rgba >>> 24 & 255) / 255,
+                             (rgba >>> 16 & 255) / 255,
+                             (rgba >>> 8 & 255) / 255]);
+            const al = (rgba & 255) / 255;
+            out += `<use href="#g${fid}_${gid}" transform="translate(` +
+                   `${f(tx)} ${f(ty)}) rotate(${f(rot)}) scale(${f(s)})"` +
+                   ` fill="${col}"` +
+                   (al < 1 ? ` fill-opacity="${al}"` : '') + '/>';
+        }
+        this.out.push(out + CE);
+    }
+
     // ── SVG emission ────────────────────────────────────────────────
 
     /** Open a clip group for the payload's clip rect; returns '' or
@@ -139,8 +209,15 @@ export class SvgExporter {
     }
 
     private f32(buf: Uint8Array<ArrayBuffer>): Float32Array<ArrayBuffer> {
+        // Arena allocations are 4-aligned, but heap-referenced bulk
+        // slices can land anywhere — copy when unaligned.
+        if (buf.byteOffset % 4 !== 0) {
+            const copy = buf.slice();
+            return new Float32Array(copy.buffer, 0,
+                                    Math.floor(copy.length / 4));
+        }
         return new Float32Array(buf.buffer, buf.byteOffset,
-                                buf.length / 4);
+                                Math.floor(buf.length / 4));
     }
 
     private triPath(pts: number[], col: string, a: number): string {

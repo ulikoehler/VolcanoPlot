@@ -21,9 +21,19 @@
 #include <volcano/render/Grid3DRenderer.hpp>
 
 #include <array>
+#include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <cstring>
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_set>
+#include <utility>
 #include <vector>
+
+// glyb font.h doesn't include its own std deps — satisfy them first.
+#include "font.h"  // glyb font_face::font_id for glyph op records
 
 namespace volcano::web {
 
@@ -110,14 +120,19 @@ public:
 
 class OpTextRenderer final : public text::TextRenderer {
 public:
-    explicit OpTextRenderer(OpGpuServices& s) : s_(&s) { initFonts(); }
+    explicit OpTextRenderer(OpGpuServices& s) : s_(&s) {
+        initFonts();
+        // GlyphRun capture feeds the SVG-only DrawTextGlyphs op;
+        // the quad path is unaffected.
+        setCollectGlyphRuns(true);
+    }
 
     void prepareAtlasGpu() override {
         prepareAtlasGlyphs();
         uploadAtlas();
         atlasDirty_ = false;
     }
-    void resetScratch() override {}
+    void resetScratch() override { emittedOutlines_.clear(); }
     void syncAtlas() override {
         if (!atlasDirty_) return;
         uploadAtlas();
@@ -132,6 +147,14 @@ public:
                         (uint32_t(color.b * 255) << 8)  |
                         (uint32_t(color.a * 255));
         if (!shapeText(text, x, y, rgba, lineAlign, face)) return;
+
+        float cosR = std::cos(rotation) * scale;
+        float sinR = std::sin(rotation) * scale;
+
+        // Vector glyph records for SVG export — emitted even when the
+        // raster atlas is missing (vector text needs no atlas).
+        if (!glyphRuns_.empty()) emitGlyphOps(cmd, rect, x, y, cosR, sinR);
+
         // New glyphs leave atlasDirty_ set; Renderer::renderFrame calls
         // syncAtlas() and repaints (same protocol as the Vulkan impl).
         if (!atlasTex_) return;
@@ -142,8 +165,6 @@ public:
         auto idx = batchIndices();
         quads_.clear();
         quads_.reserve(idx.size() * 8);
-        float cosR = std::cos(rotation) * scale;
-        float sinR = std::sin(rotation) * scale;
         for (uint32_t i : idx) {
             const GlyphVert& sv = verts[i];
             float dx = sv.px - x, dy = sv.py - y;
@@ -165,6 +186,59 @@ public:
     }
 
 private:
+    /// Emit GlyphOutlines (new unique outlines only, deduped per frame
+    /// via resetScratch) + DrawTextGlyphs for the last shapeText().
+    void emitGlyphOps(Cmd& cmd, Rect2D rect, float ax, float ay,
+                      float cosR, float sinR) {
+        // Collect outlines not yet emitted this frame.
+        struct Pending { uint32_t fontId, glyph; font_face* face; };
+        std::vector<Pending> pending;
+        for (const auto& g : glyphRuns_) {
+            uint32_t fid = g.face ? uint32_t(g.face->font_id) : 0;
+            uint64_t key = (uint64_t(fid) << 32) | g.glyph;
+            if (emittedOutlines_.insert(key).second)
+                pending.push_back({fid, g.glyph, g.face});
+        }
+        if (!pending.empty()) {
+            // Resolve path strings first so the blob count is exact.
+            struct PathRec { uint32_t fontId, glyph; std::string d; };
+            std::vector<PathRec> paths;
+            paths.reserve(pending.size());
+            std::string tmp;
+            for (const auto& pd : pending)
+                if (glyphOutlinePath(pd.face, pd.glyph, tmp) && !tmp.empty())
+                    paths.push_back({pd.fontId, pd.glyph, tmp});
+            if (!paths.empty()) {
+                outlineBlob_.clear();
+                auto put32 = [this](uint32_t v) {
+                    for (int i = 0; i < 4; ++i)
+                        outlineBlob_.push_back(char(v >> (8 * i)));
+                };
+                put32(uint32_t(paths.size()));
+                for (const auto& pr : paths) {
+                    put32(pr.fontId);
+                    put32(pr.glyph);
+                    put32(uint32_t(pr.d.size()));
+                    outlineBlob_.append(pr.d);
+                }
+                PGlyphOutlines gp{ops(cmd).arenaCopy(
+                    outlineBlob_.data(), outlineBlob_.size())};
+                ops(cmd).emit(Op::GlyphOutlines, gp);
+            }
+        }
+
+        glyphRunsOut_.clear();
+        glyphRunsOut_.reserve(glyphRuns_.size());
+        for (const auto& g : glyphRuns_)
+            glyphRunsOut_.push_back(
+                {g.ox, g.oy, g.face ? uint32_t(g.face->font_id) : 0,
+                 g.glyph, g.rgba, 0});
+        PDrawTextGlyphs p{toF(rect), ax, ay, cosR, sinR,
+                          ops(cmd).arenaCopy(
+                              std::span<const PGlyphRun>{glyphRunsOut_})};
+        ops(cmd).emit(Op::DrawTextGlyphs, p);
+    }
+
     void uploadAtlas() {
         int w, h, depth;
         const void* px = atlasPixels(w, h, depth);
@@ -186,6 +260,10 @@ private:
     uint32_t atlasTex_ = 0;
     int atlasW_ = 0, atlasH_ = 0;
     std::vector<float> quads_;
+    std::vector<PGlyphRun> glyphRunsOut_;
+    std::string outlineBlob_;
+    /// (fontId << 32 | glyphIndex) outlines already emitted this frame.
+    std::unordered_set<uint64_t> emittedOutlines_;
 };
 
 namespace op {

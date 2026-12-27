@@ -71,7 +71,7 @@ export enum Op {
     ScatterSplat = 55, Streamlines = 56, FillBetweenTess = 57,
     QuiverTess = 58, XCorr = 59, SortFloats = 60,
     TripcolorTess = 61, TransformPoints = 62, BarbsTess = 63,
-    PolyFillMask = 64,
+    PolyFillMask = 64, GlyphOutlines = 65, DrawTextGlyphs = 66,
 }
 
 export interface FrameHeader {

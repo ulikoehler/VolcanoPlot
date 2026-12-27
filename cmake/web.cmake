@@ -33,7 +33,8 @@ set(VOLCANO_WEB_SOURCES
 add_executable(volcanoplot_web ${VOLCANO_WEB_SOURCES})
 target_compile_definitions(volcanoplot_web PRIVATE VOLCANO_WEB=1)
 target_include_directories(volcanoplot_web PRIVATE
-    ${VOLCANO_ROOT}/include ${VOLCANO_ROOT}/src)
+    ${VOLCANO_ROOT}/include ${VOLCANO_ROOT}/src
+    ${GLYB_PATH}/src ${GLYB_PATH}/third_party/glm)
 target_compile_features(volcanoplot_web PRIVATE cxx_std_23)
 
 target_link_options(volcanoplot_web PRIVATE

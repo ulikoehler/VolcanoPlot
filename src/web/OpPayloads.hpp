@@ -63,6 +63,22 @@ struct PDrawTrisPx     { Rect2Df clip; BufSrc verts; float r,g,b,a; };
 struct PDrawTrisPxVC   { Rect2Df clip; BufSrc verts; BufSrc colors; };
 struct PDrawLinePx     { Rect2Df clip; BufSrc pts; float r,g,b,a,wPx; };
 struct PDrawTextQuads  { Rect2Df clip; uint32_t atlasTex; BufSrc quads; };
+/// One shaped glyph instance for vector text export: pen origin
+/// (baseline-left) in DrawTextQuads shape space, the FreeType glyph
+/// index, the font id (glyb font_face::font_id), packed RGBA8.
+struct PGlyphRun { float ox, oy; uint32_t fontId, glyph, rgba, pad; };
+/// Vector-text draw for SVG export — same clip/anchor/rotation block
+/// as the quad expansion in OpTextRenderer::draw. `runs` is a
+/// PGlyphRun array; matching outline path commands arrive in a
+/// preceding GlyphOutlines op.
+struct PDrawTextGlyphs { Rect2Df clip; float ax, ay, cosR, sinR;
+                         BufSrc runs; };
+/// Bulk blob of glyph outline records consumed by SvgExporter:
+/// u32 count, then per glyph {u32 fontId, u32 glyph, u32 strBytes,
+/// u8 utf8[strBytes]} where utf8 is an SVG path `d` string — M/L/Q/C
+/// commands, coords glyph-origin-relative, Y-down, in the 16 px
+/// reference space of DrawTextQuads vertices.
+struct PGlyphOutlines { BufSrc data; };
 struct PDrawInstanced  { Rect2Df clip; BufSrc tpl; BufSrc inst;
                          TransformUBO ubo; };
 

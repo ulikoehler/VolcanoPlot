@@ -70,6 +70,8 @@ enum class Op : uint16_t {
     TransformPoints  = 62,
     BarbsTess        = 63,
     PolyFillMask     = 64,
+    GlyphOutlines    = 65,
+    DrawTextGlyphs   = 66,
 };
 
 /// Reference to bulk data. kind 0 = ARENA (off = byte offset into the
@@ -148,10 +150,13 @@ public:
     }
 
     /// Copy span data into the arena; returns a BufSrc referencing it.
+    /// Allocations are 4-byte aligned so JS typed-array views over bulk
+    /// data never land on unaligned offsets (e.g. SVG path strings).
     template <class T>
     BufSrc arenaCopy(std::span<const T> data) {
         BufSrc s{};
         s.kind = 0;
+        alignArena();
         s.off = arena_.size();
         s.len = data.size_bytes();
         const size_t off = arena_.size();
@@ -162,6 +167,7 @@ public:
     /// Arena copy of raw bytes.
     BufSrc arenaCopy(const void* data, size_t bytes) {
         BufSrc s{};
+        alignArena();
         s.off = arena_.size();
         s.len = bytes;
         const size_t off = arena_.size();
@@ -195,6 +201,10 @@ public:
     [[nodiscard]] uint32_t opCount() const { return opCount_; }
 
 private:
+    void alignArena() {
+        const size_t pad = (4 - (arena_.size() & 3)) & 3;
+        arena_.resize(arena_.size() + pad, std::byte(0));
+    }
     std::vector<std::byte> records_;
     std::vector<std::byte> arena_;
     std::vector<uint8_t> out_;
