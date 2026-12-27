@@ -1,0 +1,3 @@
+cargo:rustc-link-search=native=/home/uli/dev/VolcanoPlot/build/src/capi
+cargo:rustc-link-lib=dylib=volcanocapi
+cargo:rerun-if-env-changed=VOLCANO_BUILD_DIR

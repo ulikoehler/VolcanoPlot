@@ -13,6 +13,7 @@ nav:
   - Gallery: gallery.md
   - Performance: PERFORMANCE.md
   - Web (WebGPU/WASM): WEBGPU.md
+  - C ABI: CAPI.md
   - API Reference: api.md
   - Matplotlib Migration: MIGRATION.md
 markdown_extensions:

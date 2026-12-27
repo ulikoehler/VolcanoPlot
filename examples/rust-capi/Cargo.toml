@@ -1,0 +1,11 @@
+[package]
+name = "volcano-capi-example"
+version = "0.1.0"
+edition = "2021"
+description = "Minimal Rust consumer of the VolcanoPlot C ABI (libvolcanocapi)"
+build = "build.rs"
+
+[dependencies]
+
+# Point VOLCANO_BUILD_DIR at the CMake build tree containing
+# libvolcanocapi.so when running `cargo build`/`cargo run`.

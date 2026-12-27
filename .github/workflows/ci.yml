@@ -57,3 +57,31 @@ jobs:
           ax.plot([0, 1], [0, 1])
           assert fig.savefig("/tmp/vp_smoke.png")
           PY
+
+      - name: C ABI smoke test
+        if: matrix.build_type == 'Release'
+        run: |
+          cat > /tmp/capi_smoke.c <<'EOF'
+          #include <volcano/capi.h>
+          #include <stdio.h>
+          #include <math.h>
+          int main(void) {
+              vp_context* ctx = NULL;
+              if (vp_context_create(&ctx, 320, 240) != VP_OK) return 2;
+              vp_figure* fig = vp_figure_create(ctx);
+              if (!fig) return 3;
+              float xs[64], ys[64];
+              for (int i = 0; i < 64; i++) {
+                  xs[i] = (float)i / 63.0f;
+                  ys[i] = sinf(i * 0.2f);
+              }
+              if (vp_plot_line(fig, xs, ys, 64, "#2060c0") != VP_OK) return 4;
+              if (vp_savefig_png(fig, "/tmp/capi_smoke.png") != VP_OK) return 5;
+              vp_figure_destroy(ctx, fig);
+              vp_context_destroy(ctx);
+              return 0;
+          }
+          EOF
+          gcc /tmp/capi_smoke.c -Iinclude -Lbuild/src/capi -lvolcanocapi \
+              -Wl,-rpath,$PWD/build/src/capi -lm -o /tmp/capi_smoke
+          /tmp/capi_smoke
