@@ -178,17 +178,14 @@ std::vector<uint8_t> resizeRgba(std::span<const uint8_t> rgba, uint32_t width,
     return out;
 }
 
-VariantResult encodeVariantCpu(std::span<const uint8_t> rgba, uint32_t width,
-                               uint32_t height, const SaveVariant& variant,
-                               const SaveOptions& base) {
+VariantResult encodeVariantBytes(std::span<const uint8_t> rgba,
+                                 uint32_t width, uint32_t height,
+                                 const SaveVariant& variant,
+                                 const SaveOptions& base) {
     VariantResult out;
     out.path = variant.path;
     out.width = width;
     out.height = height;
-    if (variant.path.empty()) {
-        out.error = "variant has no output path";
-        return out;
-    }
     if (width == 0 || height == 0 ||
         rgba.size() < size_t(width) * height * 4) {
         out.error = "invalid image dimensions";
@@ -213,12 +210,30 @@ VariantResult encodeVariantCpu(std::span<const uint8_t> rgba, uint32_t width,
         out.error = res.error.empty() ? "encode failed" : res.error;
         return out;
     }
-    if (!writeBytes(variant.path, res.bytes)) {
+    out.success = true;
+    out.bytes = res.bytes.size();
+    out.data = std::move(res.bytes);
+    return out;
+}
+
+VariantResult encodeVariantCpu(std::span<const uint8_t> rgba, uint32_t width,
+                               uint32_t height, const SaveVariant& variant,
+                               const SaveOptions& base) {
+    VariantResult out = encodeVariantBytes(rgba, width, height, variant,
+                                           base);
+    if (!out.success) return out;
+    if (variant.path.empty()) {
+        out.success = false;
+        out.data.clear();
+        out.error = "variant has no output path";
+        return out;
+    }
+    if (!writeBytes(variant.path, out.data)) {
+        out.success = false;
+        out.data.clear();
         out.error = "cannot write output file";
         return out;
     }
-    out.success = true;
-    out.bytes = res.bytes.size();
     return out;
 }
 
@@ -260,6 +275,51 @@ std::vector<VariantResult> saveImageVariants(
         } else {
             results.push_back(encodeVariantCpu(master.rgba, master.width,
                                                master.height, v, baseOptions));
+        }
+    }
+    return results;
+}
+
+std::vector<VariantResult> saveImageVariantsToMemory(
+    std::span<const uint8_t> masterRgba, uint32_t width, uint32_t height,
+    std::span<const SaveVariant> variants, const SaveOptions& baseOptions
+#if !defined(VOLCANO_WEB) && defined(VOLCANO_GPU_ENCODE)
+    , GpuVariantEncoder* gpu
+#endif
+) {
+    PreparedImage master = prepareImage(masterRgba, width, height, baseOptions);
+    if (master.rgba.empty() || master.width == 0 || master.height == 0) {
+        std::vector<VariantResult> results;
+        results.reserve(variants.size());
+        for (const auto& v : variants) {
+            VariantResult r;
+            r.path = v.path;
+            r.error = "empty master image";
+            results.push_back(std::move(r));
+        }
+        return results;
+    }
+
+#if !defined(VOLCANO_WEB) && defined(VOLCANO_GPU_ENCODE)
+    if (gpu)
+        return savePreparedVariantsGpu(*gpu, master.rgba, master.width,
+                                       master.height, variants, baseOptions,
+                                       true);
+#endif
+
+    std::vector<VariantResult> results;
+    results.reserve(variants.size());
+    for (const auto& v : variants) {
+        auto [tw, th] = variantTargetSize(v, master.width, master.height);
+        if (tw != master.width || th != master.height) {
+            auto resized = resizeRgba(master.rgba, master.width, master.height,
+                                      tw, th, v.filter);
+            results.push_back(
+                encodeVariantBytes(resized, tw, th, v, baseOptions));
+        } else {
+            results.push_back(encodeVariantBytes(master.rgba, master.width,
+                                                 master.height, v,
+                                                 baseOptions));
         }
     }
     return results;

@@ -79,6 +79,9 @@ struct VariantResult {
     uint32_t height = 0;
     size_t bytes = 0;
     bool usedGpu = false;
+    /// Encoded image bytes — only populated by the in-memory variant
+    /// entry points (saveImageVariantsToMemory / encodeVariantBytes).
+    std::vector<uint8_t> data;
 };
 
 /// Master image after applying SaveOptions::tight / dpi / pad once.
@@ -110,6 +113,14 @@ VariantResult encodeVariantCpu(std::span<const uint8_t> rgba, uint32_t width,
                                uint32_t height, const SaveVariant& variant,
                                const SaveOptions& base);
 
+/// Same as encodeVariantCpu but returns the encoded bytes in
+/// VariantResult::data instead of writing to variant.path. The variant
+/// path may be empty when `format` (or base.format) selects the encoder.
+VariantResult encodeVariantBytes(std::span<const uint8_t> rgba,
+                                 uint32_t width, uint32_t height,
+                                 const SaveVariant& variant,
+                                 const SaveOptions& base);
+
 /// Encode all variants from one raw render readback. `baseOptions` applies
 /// to the shared master (dpi/tight/pad/transparent already handled by the
 /// caller's render). When `gpu` is supplied, GPU-eligible variants use the
@@ -123,12 +134,25 @@ std::vector<VariantResult> saveImageVariants(
 #endif
 );
 
+/// In-memory variant of saveImageVariants: identical sizing/resizing and
+/// encoder selection, but results carry encoded bytes in VariantResult::data
+/// and nothing is written to disk. Variant paths act as labels only.
+std::vector<VariantResult> saveImageVariantsToMemory(
+    std::span<const uint8_t> masterRgba, uint32_t width, uint32_t height,
+    std::span<const SaveVariant> variants,
+    const SaveOptions& baseOptions = {}
+#if !defined(VOLCANO_WEB) && defined(VOLCANO_GPU_ENCODE)
+    , GpuVariantEncoder* gpu = nullptr
+#endif
+);
+
 #if !defined(VOLCANO_WEB) && defined(VOLCANO_GPU_ENCODE)
 /// GPU variant pipeline entry point (defined in GpuVariantEncoder.cpp).
 std::vector<VariantResult> savePreparedVariantsGpu(
     GpuVariantEncoder& gpu, std::span<const uint8_t> masterRgba,
     uint32_t width, uint32_t height,
-    std::span<const SaveVariant> variants, const SaveOptions& base);
+    std::span<const SaveVariant> variants, const SaveOptions& base,
+    bool toMemory = false);
 #endif
 
 } // namespace volcano::encode

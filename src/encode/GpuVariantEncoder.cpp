@@ -302,7 +302,8 @@ GpuVariantEncoder::~GpuVariantEncoder() = default;
 
 std::vector<VariantResult> GpuVariantEncoder::encodePrepared(
     std::span<const uint8_t> masterRgba, uint32_t width, uint32_t height,
-    std::span<const SaveVariant> variants, const SaveOptions& base) {
+    std::span<const SaveVariant> variants, const SaveOptions& base,
+    bool toMemory) {
     std::vector<VariantResult> results;
     results.reserve(variants.size());
     if (!impl_ || !impl_->ready || width == 0 || height == 0 ||
@@ -332,10 +333,13 @@ std::vector<VariantResult> GpuVariantEncoder::encodePrepared(
             if (tw != width || th != height) {
                 auto resized = resizeRgba(masterRgba, width, height, tw, th,
                                           v.filter);
-                results.push_back(encodeVariantCpu(resized, tw, th, v, base));
+                results.push_back(toMemory
+                    ? encodeVariantBytes(resized, tw, th, v, base)
+                    : encodeVariantCpu(resized, tw, th, v, base));
             } else {
-                results.push_back(
-                    encodeVariantCpu(masterRgba, width, height, v, base));
+                results.push_back(toMemory
+                    ? encodeVariantBytes(masterRgba, width, height, v, base)
+                    : encodeVariantCpu(masterRgba, width, height, v, base));
             }
         }
         return results;
@@ -427,7 +431,12 @@ std::vector<VariantResult> GpuVariantEncoder::encodePrepared(
                 encRes = impl_->webp->encode(hostSpan, tw, th);
             }
             if (attempted && encRes.success) {
-                if (!writeBytes(v.path, encRes.bytes)) {
+                if (toMemory) {
+                    r.success = true;
+                    r.bytes = encRes.bytes.size();
+                    r.usedGpu = true;
+                    r.data = std::move(encRes.bytes);
+                } else if (!writeBytes(v.path, encRes.bytes)) {
                     r.error = "cannot write output file";
                 } else {
                     r.success = true;
@@ -448,7 +457,9 @@ std::vector<VariantResult> GpuVariantEncoder::encodePrepared(
             hostSpan = hostCopy;
             haveHost = true;
         }
-        VariantResult cr = encodeVariantCpu(hostSpan, tw, th, v, base);
+        VariantResult cr = toMemory
+            ? encodeVariantBytes(hostSpan, tw, th, v, base)
+            : encodeVariantCpu(hostSpan, tw, th, v, base);
         cr.usedGpu = cr.usedGpu || gpuResized;
         results.push_back(std::move(cr));
     }
@@ -458,8 +469,10 @@ std::vector<VariantResult> GpuVariantEncoder::encodePrepared(
 std::vector<VariantResult> savePreparedVariantsGpu(
     GpuVariantEncoder& gpu, std::span<const uint8_t> masterRgba,
     uint32_t width, uint32_t height,
-    std::span<const SaveVariant> variants, const SaveOptions& base) {
-    return gpu.encodePrepared(masterRgba, width, height, variants, base);
+    std::span<const SaveVariant> variants, const SaveOptions& base,
+    bool toMemory) {
+    return gpu.encodePrepared(masterRgba, width, height, variants, base,
+                              toMemory);
 }
 
 } // namespace volcano::encode

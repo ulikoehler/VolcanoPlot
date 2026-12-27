@@ -30,10 +30,13 @@ public:
     /// Encode all variants from an already prepared master image
     /// (tight/dpi/pad already applied). Variants with backend == Cpu are
     /// handled on the CPU; Auto/Gpu variants use compute shaders where
-    /// available and fall back to the CPU on failure.
+    /// available and fall back to the CPU on failure. When `toMemory` is
+    /// set, encoded bytes are returned in VariantResult::data and nothing
+    /// is written to disk.
     std::vector<VariantResult> encodePrepared(
         std::span<const uint8_t> masterRgba, uint32_t width, uint32_t height,
-        std::span<const SaveVariant> variants, const SaveOptions& base);
+        std::span<const SaveVariant> variants, const SaveOptions& base,
+        bool toMemory = false);
 
 private:
     struct Impl;

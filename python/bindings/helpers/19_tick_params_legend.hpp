@@ -266,6 +266,10 @@ inline py::list variantResultsToList(
         d["height"] = r.height;
         d["bytes"] = r.bytes;
         d["used_gpu"] = r.usedGpu;
+        if (r.data.empty()) d["data"] = py::none();
+        else d["data"] = py::bytes(
+            reinterpret_cast<const char*>(r.data.data()),
+            py::ssize_t(r.data.size()));
         if (r.error.empty()) d["error"] = py::none();
         else d["error"] = r.error;
         out.append(std::move(d));

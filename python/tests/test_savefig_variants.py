@@ -1,4 +1,5 @@
 """Tests for Figure.savefig_variants (single-render multi-variant export)."""
+import io
 import os
 
 import numpy as np
@@ -192,3 +193,67 @@ def test_savefig_variants_single_dict_and_errors(tmp_path):
         fig.savefig_variants([{"path": str(out), "filter": "nope"}])
     with pytest.raises(TypeError):
         fig.savefig_variants([{"path": str(out), "bogus": 1}])
+
+
+def test_mpl_variants_encode_returns_bytes():
+    """_mpl.variants_encode: in-memory variant encoding for the mpl
+    backend — results carry encoded bytes in ``data`` and nothing is
+    written to disk."""
+    _mpl = getattr(vp, "_mpl", None)
+    if _mpl is None or not hasattr(_mpl, "variants_encode"):
+        pytest.skip("volcanoplot._mpl.variants_encode not available")
+
+    rng = np.random.default_rng(0)
+    rgba = rng.integers(0, 256, size=(16, 16, 4), dtype=np.uint8)
+    rgba[..., 3] = 255
+    res = _mpl.variants_encode(
+        rgba.tobytes(), 16, 16, 100.0,
+        [{"path": "a.png", "format": "png"},
+         {"path": "b.jpg", "format": "jpg", "scale": 0.5}],
+        None)
+    assert len(res) == 2
+    for r in res:
+        assert r["ok"], r
+        assert isinstance(r["data"], (bytes, bytearray))
+        assert r["bytes"] == len(r["data"])
+    with Image.open(io.BytesIO(res[0]["data"])) as im:
+        assert im.size == (16, 16) and im.format == "PNG"
+    with Image.open(io.BytesIO(res[1]["data"])) as im:
+        assert im.size == (8, 8) and im.format == "JPEG"
+
+
+def test_mpl_backend_canvas_savefig_variants():
+    """FigureCanvasVolcano.savefig_variants renders once and returns
+    per-variant encoded bytes (mpl print_figure plumbing incl. tight
+    bbox)."""
+    mpl = pytest.importorskip("matplotlib")
+    try:
+        mpl.use("module://volcanoplot.mpl_backend", force=True)
+    except Exception:
+        pytest.skip("volcanoplot.mpl_backend unavailable")
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(figsize=(2, 2))
+    ax.plot([0, 1, 2], [0, 1, 0])
+    ax.set_title("variants")
+    try:
+        res = fig.canvas.savefig_variants(
+            [{"path": "main.png", "format": "png"},
+             {"path": "main.jpg", "format": "jpg", "quality": 85},
+             {"path": "preview.jpg", "format": "jpg",
+              "scale": 0.125, "filter": "lanczos"}],
+            dpi=100, bbox_inches="tight")
+    finally:
+        mpl.use("agg", force=True)
+
+    assert len(res) == 3
+    for r in res:
+        assert r["ok"], r
+        assert isinstance(r["data"], (bytes, bytearray))
+    sizes = []
+    for r in res:
+        with Image.open(io.BytesIO(r["data"])) as im:
+            im.load()
+            sizes.append(im.size)
+    assert sizes[0] == sizes[1]
+    assert sizes[2][0] < sizes[0][0] and sizes[2][1] < sizes[0][1]

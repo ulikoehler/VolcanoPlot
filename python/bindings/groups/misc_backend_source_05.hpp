@@ -186,6 +186,35 @@ class FigureCanvasVolcano(FigureCanvasBase):
 
     print_rgba = print_raw
 
+    # ── multi-variant hardcopy ──
+    def print_vpvariants(self, filename_or_obj, *, variants=None,
+                         metadata=None, facecolor=None, edgecolor=None,
+                         orientation='portrait', bbox_inches_restore=None,
+                         **kwargs):
+        # All variants are encoded from this one rendered frame; the
+        # filename argument is unused — each result carries 'data' bytes.
+        self.buffer_rgba()
+        if self._rgba is None or not variants:
+            return []
+        w, h = self._rgba_size
+        return _vmpl.variants_encode(
+            self._rgba, w, h, float(self.figure.dpi),
+            variants, metadata) or []
+
+    def savefig_variants(self, variants, *, dpi=None, bbox_inches=None,
+                         pad_inches=None, metadata=None, **kwargs):
+        """mpl-fig.savefig-style multi-variant export.
+
+        ``variants`` accepts the same specs as
+        ``volcanoplot.Figure.savefig_variants`` (paths/dicts — here the
+        path only selects the format and labels the result). Returns a
+        list of result dicts with a ``data`` bytes payload per variant.
+        """
+        return self.print_figure(
+            None, dpi=dpi, format="vpvariants", bbox_inches=bbox_inches,
+            pad_inches=pad_inches, variants=variants, metadata=metadata,
+            **kwargs)
+
     # ── events / windowing ──
     def new_timer(self, *args, **kwargs):
         return _Timer(*args, **kwargs)

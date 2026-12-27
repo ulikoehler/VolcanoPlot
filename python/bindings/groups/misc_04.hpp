@@ -1,6 +1,9 @@
 // misc bindings — generated part 04
 #pragma once
 #include "../common.hpp"
+#if defined(VOLCANO_GPU_ENCODE)
+#include "volcano/encode/GpuVariantEncoder.hpp"
+#endif
 namespace vpbind {
 inline void misc_011(auto&& capOf, py::class_<render::MplCanvas>& cls_misc_2, auto&& colorOf, auto&& floatsOf, auto&& joinOf, py::module_& m, auto&& rectOf, auto&& ringOf, auto&& u8sOf) {
     cls_misc_2.def_static("headless",
@@ -322,6 +325,62 @@ inline void misc_013(auto&& mp) {
     },
     py::arg("rgba"), py::arg("w"), py::arg("h"), py::arg("dpi"),
     py::arg("metadata"));
+
+    // Encode a rendered RGBA frame into multiple image variants entirely
+    // in memory — used by the mpl backend's print_variants path. Variant
+    // specs accept the same dicts as fig.savefig_variants; `path` acts as
+    // a label (format is inferred from it unless `format` is set).
+    mp.def("variants_encode",
+           [](py::bytes rgba, uint32_t w, uint32_t h, float dpi,
+              const py::object& variants, py::handle metadata)
+               -> py::object {
+        std::string buf = rgba;
+        if (buf.size() < size_t(w) * h * 4) return py::none();
+        auto specs = parseVariantSpecs(variants);
+        encode::SaveOptions base;
+        // The RGBA frame is already rendered at figure dpi — canvasDpi
+        // must match or prepareImage would rescale by dpi/canvasDpi.
+        base.dpi = dpi;
+        base.canvasDpi = dpi;
+        if (!metadata.is_none()) {
+            for (auto kv : metadata.cast<py::dict>())
+                base.metadata[kv.first.cast<std::string>()] =
+                    py::str(kv.second).cast<std::string>();
+        }
+        // The GPU variant pipeline shares one command queue — serialize
+        // calls so concurrent canvases can't interleave submissions.
+        static std::mutex gpuMtx;
+        std::unique_lock<std::mutex> gpuLock(gpuMtx);
+#if defined(VOLCANO_GPU_ENCODE)
+        // The encoder stores raw Vulkan handles — the GpuContext that
+        // owns the device/allocator must stay alive for its lifetime.
+        static std::shared_ptr<backend::GpuContext> gpuCtx;
+        static std::unique_ptr<encode::GpuVariantEncoder> gpu;
+        if (!gpu) {
+            try {
+                gpuCtx = backend::sharedGpuContext();
+                gpu = std::make_unique<encode::GpuVariantEncoder>(
+                    gpuCtx->device.handle(),
+                    gpuCtx->device.graphicsQueue(),
+                    gpuCtx->graphicsPool.handle(),
+                    gpuCtx->allocator.handle());
+            } catch (const std::exception&) {
+                gpu.reset();
+                gpuCtx.reset();
+            }
+        }
+        auto results = encode::saveImageVariantsToMemory(
+            {reinterpret_cast<const uint8_t*>(buf.data()), buf.size()},
+            w, h, specs, base, gpu.get());
+#else
+        auto results = encode::saveImageVariantsToMemory(
+            {reinterpret_cast<const uint8_t*>(buf.data()), buf.size()},
+            w, h, specs, base);
+#endif
+        return variantResultsToList(results);
+    },
+    py::arg("rgba"), py::arg("w"), py::arg("h"), py::arg("dpi"),
+    py::arg("variants"), py::arg("metadata") = py::none());
 }
 
 } // namespace vpbind
