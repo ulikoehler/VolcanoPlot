@@ -140,8 +140,9 @@ void AxhSpan::draw(render::Cmd& cmd, render::Renderer& r,
     float pb = rect.y +
         (1.0f - axes.dataToFraction({0.0f, std::max(y1_, y2_)}).y) *
             float(rect.height);
-    Rect2D band{static_cast<float>(rect.x), pb,
-                static_cast<float>(rect.width), pa - pb};
+    Rect2D band{static_cast<int32_t>(rect.x), static_cast<int32_t>(pb),
+                static_cast<uint32_t>(rect.width),
+                static_cast<uint32_t>(pa - pb)};
     Rect2D vrect = clipRectVk(rect, r.gpu().extent());
     r.gpu().spine().drawFilledRect(cmd, vrect, r.gpu().extent(), band,
                                    color_);
@@ -172,8 +173,9 @@ void AxvSpan::draw(render::Cmd& cmd, render::Renderer& r,
     float pb = rect.x +
         axes.dataToFraction({std::max(x1_, x2_), 0.0f}).x *
             float(rect.width);
-    Rect2D band{pa, static_cast<float>(rect.y), pb - pa,
-                static_cast<float>(rect.height)};
+    Rect2D band{static_cast<int32_t>(pa), static_cast<int32_t>(rect.y),
+                static_cast<uint32_t>(pb - pa),
+                static_cast<uint32_t>(rect.height)};
     Rect2D vrect = clipRectVk(rect, r.gpu().extent());
     r.gpu().spine().drawFilledRect(cmd, vrect, r.gpu().extent(), band,
                                    color_);

@@ -6,6 +6,7 @@
         "strict": true,
         "types": ["@webgpu/types", "node"],
         "outDir": "dist",
+        "rootDir": "./src",
         "declaration": true,
         "skipLibCheck": true
     },

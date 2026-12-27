@@ -14,10 +14,10 @@
 #include "volcano/plot/plots/BarPlot.hpp"
 #include "volcano/plot/plots/ErrorbarPlot.hpp"
 
-#include <charconv>
 #include <format>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <variant>
@@ -353,9 +353,10 @@ struct Parser {
                 s[i] == '+' || s[i] == '.' || s[i] == 'e' || s[i] == 'E'))
             ++i;
         if (i == start) { fail = true; return {}; }
-        double v = 0;
-        auto [p, ec] = std::from_chars(s.data() + start, s.data() + i, v);
-        if (ec != std::errc{}) { fail = true; return {}; }
+        std::string num(s.substr(start, i - start));
+        char* end = nullptr;
+        double v = std::strtod(num.c_str(), &end);
+        if (end == num.c_str() || *end != '\0') { fail = true; return {}; }
         return JVal{v};
     }
 };

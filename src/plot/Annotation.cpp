@@ -5,8 +5,9 @@
 #include <algorithm>
 #include <array>
 #include <tuple>
-#include <charconv>
 #include <cmath>
+#include <cstdlib>
+#include <string>
 
 namespace volcano::plot {
 
@@ -86,8 +87,8 @@ ConnectionStyle parseConnectionStyle(std::string_view s) {
                                           ? next : next - comma - 1);
         if (auto eq = kv.find('='); eq != std::string_view::npos) {
             auto key = trim(kv.substr(0, eq));
-            float val = 0.0f;
-            std::from_chars(kv.data() + eq + 1, kv.data() + kv.size(), val);
+            std::string num(kv.substr(eq + 1));
+            float val = std::strtof(num.c_str(), nullptr);
             if (key == "rad")           cs.rad = val;
             else if (key == "angleA")   cs.angleA = val;
             else if (key == "angleB")   cs.angleB = val;
@@ -142,8 +143,8 @@ ArrowStyleSpec parseArrowStyle(std::string_view s) {
                                           ? next : next - comma - 1);
         if (auto eq = kv.find('='); eq != std::string_view::npos) {
             auto key = trim(kv.substr(0, eq));
-            float val = 0.0f;
-            std::from_chars(kv.data() + eq + 1, kv.data() + kv.size(), val);
+            std::string num(kv.substr(eq + 1));
+            float val = std::strtof(num.c_str(), nullptr);
             if (key == "head_length")        spec.headLength = val;
             else if (key == "head_width")    spec.headWidth = val;
             else if (key == "tail_width")    spec.tailWidth = val;
