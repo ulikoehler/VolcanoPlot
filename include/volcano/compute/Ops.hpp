@@ -122,6 +122,35 @@ bool dedupKeepLastF64(Context& ctx, const core::Buffer& keys,
                       const core::Buffer& payloads, uint32_t n,
                       core::Buffer& keepMask);
 
+// ── batched depol LM fit ──────────────────────────────────────────
+// Batched Levenberg-Marquardt for the NoxecoLog depolarization
+// models. One workgroup per curve runs the whole LM loop on-device
+// (jacobian -> normal equations -> Cholesky -> accept/reject), so a
+// single dispatch fits thousands of curves. Requires fp64.
+//
+// Models (endpoint-anchored; y0/yend = first/last y, T = last x):
+//   0 stretched_exp   p=[tau,beta]
+//   1 stretched_biexp p=[tau,beta,amp,tau_fast,tau_gap]
+//   2 stretched_ring  p=[tau,beta,amp,tau_ring]
+// Params are padded to 5 slots per curve.
+struct LmDepolInput {
+    std::span<const double> xs;    // flattened point abscissae
+    std::span<const double> ys;    // flattened point values
+    std::span<const double> ws;    // flattened weights (>=0)
+    std::span<const uint32_t> ptOff;  // nc+1 prefix offsets into points
+    std::span<const uint32_t> model;  // nc model ids (0/1/2)
+    std::span<const double> p0;    // nc*5 initial params
+    std::span<const double> lo;    // nc*5 lower bounds
+    std::span<const double> hi;    // nc*5 upper bounds
+    uint32_t maxIter = 40;
+};
+
+/// Fit all curves; paramsOut gets nc*5 doubles, costOut nc doubles
+/// (sum of squared weighted residuals). GPU-only — returns false when
+/// no fp64 device; callers should fall back to cpu::lmFitDepol.
+bool lmFitDepol(Context& ctx, const LmDepolInput& in,
+                std::span<double> paramsOut, std::span<double> costOut);
+
 // ── Span convenience ops (host-visible path + CPU fallback) ─────────
 
 bool median5(Context& ctx, std::span<const float> in,
@@ -175,6 +204,9 @@ void searchSorted(std::span<const double> xs, std::span<const double> qs,
                   uint32_t side, std::span<int32_t> outIdx);
 void nearest(std::span<const double> xs, std::span<const double> qs,
              std::span<int32_t> outIdx);
+/// CPU reference for lmFitDepol — same LM algorithm, serial per curve.
+void lmFitDepol(const LmDepolInput& in, std::span<double> paramsOut,
+                std::span<double> costOut);
 /// Sort (key, payload) pairs by f64 key ascending (NaN last), both
 /// reordered in place. Unstable within equal keys.
 void sortF64Pairs(std::span<double> keys, std::span<uint32_t> payloads);

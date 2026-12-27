@@ -66,6 +66,7 @@ outputs can be read back via `compute::download`.
 | `crc64` | `(bytes) → u64` | CRC-64/XZ, host-side (parallel CRC rejected — GF(2) combine cost exceeds benefit) |
 | `radixSortF64` | device: `(keys f64[n], payloads u32[n])` in place | stable 8×8-bit LSD radix on order-preserving u64 keys; NaN orders by sign bit, −0.0 < +0.0; ~2.5× VRAM scratch |
 | `dedupKeepLastF64` | device: sorted `(keys, payloads)` → `keepMask u32[n]` | keep-last dedup: marks the max-payload row of each equal-key run; NaN keys never group; pair with compact offsets/apply |
+| `lmFitDepol` | `LmDepolInput` → `params[nc*5]`, `cost[nc]` | batched GPU Levenberg–Marquardt, one workgroup per curve, single dispatch; depol models 0=stretched_exp, 1=stretched_biexp, 2=stretched_ring (endpoint-anchored, params padded to 5); fp64 required |
 
 Element counts must be `< 2^32`. All kernels are deterministic;
 fp64 ops require `shaderFloat64` (checked via
@@ -80,8 +81,8 @@ callers fall back otherwise).
   `vp_crc64`. See `docs/CAPI.md`.
 - **Python**: `volcanoplot.compute` — `median5`, `range_op`,
   `reduce_f32/f64`, `scan_u32/f64`, `compact`, `searchsorted_f64`,
-  `nearest_f64`, `radix_sort`, `dedup_keep_last`, `crc64`,
-  `gpu_available`, `set_backend`.
+  `nearest_f64`, `radix_sort`, `dedup_keep_last`, `depol_fit`,
+  `crc64`, `gpu_available`, `set_backend`.
 
 ## Performance notes
 

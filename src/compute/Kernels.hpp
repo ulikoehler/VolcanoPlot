@@ -29,5 +29,7 @@ extern const char* dedupRunFlags;
 extern const char* dedupClear;
 extern const char* dedupArgmax;
 extern const char* dedupKeep;
+extern const char* lmModel;
+extern const char* lmFitKernel;
 
 } // namespace volcano::compute::kernels

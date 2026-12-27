@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -435,6 +436,158 @@ TEST_F(ComputeTest, DedupKeepLastParity) {
     for (uint32_t i = 0; i < n; ++i)
         if (i == 0 || keys[i] != keys[i - 1]) ++runs;
     EXPECT_EQ(kept, runs);
+}
+
+// ── batched depol LM fit ──────────────────────────────────────────
+
+namespace {
+
+double tShape(double t, double T, double tau, double beta) {
+    tau = std::max(tau, 1e-9);
+    beta = std::max(beta, 1e-9);
+    double end = std::exp(-std::pow(T / tau, beta));
+    return (std::exp(-std::pow(t / tau, beta)) - end) / (1.0 - end + 1e-12);
+}
+double tBiexp(double t, double T, double tf, double tg) {
+    tf = std::max(tf, 1e-9);
+    double ts = tf + std::max(tg, 1e-9);
+    double tr = std::exp(-t / tf) - std::exp(-t / ts);
+    double tre = std::exp(-T / tf) - std::exp(-T / ts);
+    return tr - (t / std::max(T, 1e-9)) * tre;
+}
+double tRing(double t, double T, double tr) {
+    tr = std::max(tr, 1e-9);
+    return std::exp(-t / tr) *
+           std::sin(6.283185307179586 * t / std::max(T, 1e-9));
+}
+double tPredict(uint32_t m, double t, double T, double y0, double yend,
+                const double* p) {
+    double base = yend + (y0 - yend) * tShape(t, T, p[0], p[1]);
+    if (m == 1) return base + p[2] * tBiexp(t, T, p[3], p[4]);
+    if (m == 2) return base + p[2] * tRing(t, T, p[3]);
+    return base;
+}
+uint32_t tPcount(uint32_t m) { return m == 0 ? 2 : (m == 1 ? 5 : 4); }
+
+} // namespace
+
+TEST_F(ComputeTest, LmFitDepolParity) {
+    if (!ctx_ || !fp64Ok_) GTEST_SKIP() << "no GPU fp64 compute";
+    // Build synthetic curves from each model with known params.
+    struct Curve { uint32_t model; std::array<double,5> truth, p0;
+                   std::vector<double> xs, ys, ws; };
+    std::vector<Curve> curves;
+    uint32_t s = 7;
+    const uint32_t models[3] = {0, 1, 2};
+    for (uint32_t rep = 0; rep < 4; ++rep)
+        for (uint32_t mi = 0; mi < 3; ++mi) {
+            Curve cv{};
+            cv.model = models[mi];
+            double T = 24.0 + double(lcg(s) % 200) / 10.0;  // 24..44 h
+            uint32_t np = 40 + lcg(s) % 80;
+            cv.xs.resize(np); cv.ys.resize(np); cv.ws.assign(np, 1.0);
+            double y0 = 3.0 + double(lcg(s) % 100) / 50.0;
+            double yend = y0 - 0.05 - double(lcg(s) % 30) / 100.0;
+            // plausible truth params per model
+            std::array<double,5> tr{};
+            tr[0] = T / (2.0 + double(lcg(s) % 40) / 10.0);   // tau
+            tr[1] = 0.4 + double(lcg(s) % 25) / 10.0;         // beta .4-2.9
+            if (cv.model == 1) {
+                tr[2] = 0.02 + double(lcg(s) % 10) / 100.0;  // amp
+                tr[3] = 0.05 + double(lcg(s) % 50) / 100.0;  // tau_fast
+                tr[4] = 0.5 + double(lcg(s) % 30) / 10.0;    // tau_gap
+            } else if (cv.model == 2) {
+                tr[2] = 0.02 + double(lcg(s) % 10) / 100.0;
+                tr[3] = T / (4.0 + double(lcg(s) % 40) / 10.0);
+            }
+            cv.truth = tr;
+            for (uint32_t i = 0; i < np; ++i) {
+                cv.xs[i] = T * double(i) / double(np - 1);
+                double f = tPredict(cv.model, cv.xs[i], T, y0, yend,
+                                    tr.data());
+                // endpoint-anchored: force exact endpoints like real data
+                if (i == 0) f = y0;
+                if (i == np - 1) f = yend;
+                cv.ys[i] = f + (double(lcg(s) % 2000) - 1000.0) / 1000.0
+                           * 0.002 * std::fabs(y0 - yend + 1.0);
+                // trapezoid-ish weights
+                cv.ws[i] = (i == 0 || i == np - 1) ? 0.5 : 1.0;
+            }
+            // p0: truth perturbed ~25%, clipped into sane bounds
+            for (uint32_t j = 0; j < tPcount(cv.model); ++j) {
+                double v = tr[j] * (1.0 + (double(lcg(s) % 50) - 25.0)
+                                    / 100.0);
+                cv.p0[j] = std::max(v, 1e-3);
+            }
+            curves.push_back(std::move(cv));
+        }
+    const uint32_t nc = uint32_t(curves.size());
+
+    // Flatten + build LmDepolInput.
+    std::vector<double> xs, ys, ws, p0, lo, hi;
+    std::vector<uint32_t> ptOff{0}, model;
+    for (auto& cv : curves) {
+        xs.insert(xs.end(), cv.xs.begin(), cv.xs.end());
+        ys.insert(ys.end(), cv.ys.begin(), cv.ys.end());
+        ws.insert(ws.end(), cv.ws.begin(), cv.ws.end());
+        ptOff.push_back(uint32_t(xs.size()));
+        model.push_back(cv.model);
+        double T = cv.xs.back();
+        for (uint32_t j = 0; j < 5; ++j) {
+            p0.push_back(j < tPcount(cv.model) ? cv.p0[j] : 0.0);
+            // generous bounds around truth
+            double l = -1e9, h = 1e9;
+            if (j == 0) { l = 1e-4; h = std::max(T * 100.0, 1.0); }
+            else if (j == 1) { l = 0.1; h = 3.0; }
+            else if (j == 2) { l = -2.0; h = 2.0; }
+            else if (j == 3) { l = 1e-4; h = std::max(T, 1.0); }
+            else { l = 1e-4; h = std::max(T * 20.0, 1.0); }
+            lo.push_back(l); hi.push_back(h);
+        }
+    }
+    LmDepolInput in{xs, ys, ws, ptOff, model, p0, lo, hi, 60};
+
+    std::vector<double> cpuP(nc * 5), cpuC(nc), gpuP(nc * 5), gpuC(nc);
+    cpu::lmFitDepol(in, cpuP, cpuC);
+    ASSERT_TRUE(lmFitDepol(*ctx_, in, gpuP, gpuC));
+
+    for (uint32_t c = 0; c < nc; ++c) {
+        uint32_t P = tPcount(model[c]);
+        // Params: loose relative check — transient timescales (biexp
+        // params 3/4) are weakly identifiable and may sit in different
+        // but equivalent local minima. Predictions + cost are the
+        // meaningful parity metrics.
+        for (uint32_t j = 0; j < P; ++j) {
+            // biexp transient timescales (j>=3) are weakly
+            // identifiable — covered by the prediction check below.
+            if (model[c] == 1 && j >= 3) continue;
+            double a = cpuP[c * 5 + j], b = gpuP[c * 5 + j];
+            double tol = 0.05 * std::max({1e-3, std::fabs(a),
+                                          std::fabs(b)});
+            EXPECT_NEAR(b, a, tol)
+                << "curve=" << c << " model=" << model[c]
+                << " param " << j << " cpu=" << a << " gpu=" << b;
+        }
+        double denom = std::max(1.0, std::fabs(cpuC[c]));
+        EXPECT_NEAR(gpuC[c], cpuC[c], 1e-4 * denom)
+            << "curve=" << c << " cost cpu=" << cpuC[c]
+            << " gpu=" << gpuC[c];
+        // Prediction parity: fitted curves must agree pointwise.
+        const auto& cv = curves[c];
+        double T = cv.xs.back(), y0 = cv.ys.front(),
+               yend = cv.ys.back();
+        double maxD = 0.0;
+        for (size_t i = 0; i < cv.xs.size(); ++i) {
+            double pc = tPredict(model[c], cv.xs[i], T, y0, yend,
+                                 &cpuP[c * 5]);
+            double pg = tPredict(model[c], cv.xs[i], T, y0, yend,
+                                 &gpuP[c * 5]);
+            maxD = std::max(maxD, std::fabs(pc - pg));
+        }
+        double scale = std::max(1e-6, std::fabs(y0 - yend));
+        EXPECT_LT(maxD, 2e-3 * scale + 1e-6)
+            << "curve=" << c << " max prediction diff=" << maxD;
+    }
 }
 
 } // namespace

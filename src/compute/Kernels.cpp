@@ -731,4 +731,337 @@ void main() {
 }
 )GLSL";
 
+// ── batched depol LM fit ──────────────────────────────────────────
+// One workgroup (64 threads) per curve runs the WHOLE Levenberg-
+// Marquardt loop in a single dispatch: jacobian pass -> normal
+// equations -> Cholesky solve -> trial-cost accept/reject. All state
+// stays in shared memory; params/cost are written once at the end.
+//
+// Model ids (NoxecoLog DepolCurveFitting parity):
+//   0 stretched_exp   p=[tau,beta]            (P=2)
+//   1 stretched_biexp p=[tau,beta,amp,tf,tg]   (P=5)
+//   2 stretched_ring  p=[tau,beta,amp,tr]     (P=4)
+// Predictions are endpoint-anchored: y0/yend are the first/last
+// measured values, T the last timestamp (hours).
+
+const char* lmModel = R"GLSL(
+#ifndef VP_LM_MODEL_GLSL
+#define VP_LM_MODEL_GLSL
+// Vulkan GLSL has no fp64 transcendentals — implement the few needed
+// (exp/ln/pow/sin) in double via bit manipulation + series. Accuracy
+// target ~1e-15 relative, ample for LM fitting.
+
+// 2^k for k in [-1022, 1023]; outside -> 0 (underflow) / huge.
+double vpPow2i(int k) {
+    if (k > 1023) return 1.7976931348623157e308 * 2.0;
+    if (k < -1022) return 0.0;
+    return packDouble2x32(uvec2(0u, uint(k + 1023) << 20));
+}
+
+// exp(x), |result| clamped to double range.
+double vpExp(double x) {
+    if (x > 709.7) return 1.7976931348623157e308 * 2.0;
+    if (x < -745.0) return 0.0;
+    // x = k*ln2 + r, |r| <= ln2/2
+    double kf = floor(x * 1.4426950408889634 + 0.5);
+    int k = int(kf);
+    double r = x - kf * 6.93147180369123816490e-01
+                 - kf * 1.90821492927058770002e-10;
+    // Taylor exp(r), |r| <= 0.347 -> ~1e-17 after r^13
+    double p = 1.0/6227020800.0;   // 1/13!
+    p = p * r + 1.0/479001600.0;   // 1/12!
+    p = p * r + 1.0/39916800.0;    // 1/11!
+    p = p * r + 1.0/3628800.0;     // 1/10!
+    p = p * r + 1.0/362880.0;      // 1/9!
+    p = p * r + 1.0/40320.0;       // 1/8!
+    p = p * r + 1.0/5040.0;        // 1/7!
+    p = p * r + 1.0/720.0;         // 1/6!
+    p = p * r + 1.0/120.0;         // 1/5!
+    p = p * r + 1.0/24.0;          // 1/4!
+    p = p * r + 1.0/6.0;           // 1/3!
+    p = p * r + 0.5;               // 1/2!
+    p = p * r + 1.0;               // 1/1!
+    p = p * r + 1.0;               // 1/0!
+    return vpPow2i(k) * p;
+}
+
+// ln(x) for x > 0; x <= 0 -> -1e300 (callers clamp).
+double vpLn(double x) {
+    if (x <= 0.0) return -1e300;
+    uvec2 b = unpackDouble2x32(x);
+    int E = int((b.y >> 20) & 0x7FFu) - 1023;
+    double m = x * vpPow2i(-E);           // m in [1,2)
+    if (m > 1.4142135623730951) { m *= 0.5; ++E; }
+    // ln(m) = 2*atanh(z), z=(m-1)/(m+1) in [-0.172,0.172]
+    double z = (m - 1.0) / (m + 1.0);
+    double z2 = z * z;
+    double s = 1.0/25.0;
+    s = s * z2 + 1.0/23.0;
+    s = s * z2 + 1.0/21.0;
+    s = s * z2 + 1.0/19.0;
+    s = s * z2 + 1.0/17.0;
+    s = s * z2 + 1.0/15.0;
+    s = s * z2 + 1.0/13.0;
+    s = s * z2 + 1.0/11.0;
+    s = s * z2 + 1.0/9.0;
+    s = s * z2 + 1.0/7.0;
+    s = s * z2 + 1.0/5.0;
+    s = s * z2 + 1.0/3.0;
+    s = s * z2 + 1.0;
+    return 2.0 * z * s + double(E) * 0.693147180559945309417232121458;
+}
+
+double vpPow(double u, double v) {
+    return vpExp(v * vpLn(u));
+}
+
+// sin(x): reduce mod 2pi then Taylor on [-pi,pi] (~1e-18).
+double vpSin(double x) {
+    double kf = floor(x * 0.159154943091895335768883763373 + 0.5);
+    double r = x - kf * 6.283185307179586476925286766559
+                 - kf * 2.449293598294706414467621884883e-16;
+    if (r > 3.14159265358979323846) r -= 6.28318530717958647693;
+    else if (r < -3.14159265358979323846) r += 6.28318530717958647693;
+    double z = r * r;
+    // sin(r)/r = sum (-1)^k z^k/(2k+1)!, k=0..15
+    double s = -1.339679773897220393551991199093e-34;  // -1/31!
+    s = s * z + 1.147074559772972471385169797868e-31;  // 1/29!
+    s = s * z - 9.183689863795364886423628562544e-29;  // -1/27!
+    s = s * z + 6.446950284384473396194853597488e-26;  // 1/25!
+    s = s * z - 3.868170170630683608542727389515e-23;  // -1/23!
+    s = s * z + 1.957294106339126123497216992844e-20;  // 1/21!
+    s = s * z - 8.220635246624329717703487897859e-18;  // -1/19!
+    s = s * z + 2.811457254345520763198945583010e-15;  // 1/17!
+    s = s * z - 7.647163731819816475901131985788e-13;  // -1/15!
+    s = s * z + 1.605904383682161459939237717015e-10;  // 1/13!
+    s = s * z - 2.505210838544171877505210838544e-8;  // -1/11!
+    s = s * z + 2.755731922398589065255731922399e-6;   // 1/9!
+    s = s * z - 1.984126984126984126984126984127e-4;  // -1/7!
+    s = s * z + 8.333333333333333217685101241e-3;      // 1/5!
+    s = s * z - 0.166666666666666657414808128124;      // -1/3!
+    s = s * z + 1.0;
+    return r * s;
+}
+
+double vpLmShape(double t, double T, double tau, double beta) {
+    tau = max(tau, 1e-9);
+    beta = max(beta, 1e-9);
+    double end = vpExp(-vpPow(T / tau, beta));
+    return (vpExp(-vpPow(t / tau, beta)) - end) / (1.0 - end + 1e-12);
+}
+double vpLmBiexp(double t, double T, double tf, double tg) {
+    tf = max(tf, 1e-9);
+    double ts = tf + max(tg, 1e-9);
+    double tr = vpExp(-t / tf) - vpExp(-t / ts);
+    double tre = vpExp(-T / tf) - vpExp(-T / ts);
+    return tr - (t / max(T, 1e-9)) * tre;
+}
+double vpLmRing(double t, double T, double tr) {
+    tr = max(tr, 1e-9);
+    return vpExp(-t / tr) * vpSin(6.283185307179586 * t / max(T, 1e-9));
+}
+double vpLmPredict(uint m, double t, double T, double y0, double yend,
+                   double p0, double p1, double p2, double p3, double p4) {
+    double base = yend + (y0 - yend) * vpLmShape(t, T, p0, p1);
+    if (m == 1u) return base + p2 * vpLmBiexp(t, T, p3, p4);
+    if (m == 2u) return base + p2 * vpLmRing(t, T, p3);
+    return base;
+}
+#endif
+)GLSL";
+
+// NOTE: lmFitKernel has no #version/#extension — lmFitDepol prepends
+// them so lmModel's fp64 helpers compile under the same header.
+const char* lmFitKernel = R"GLSL(
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer XS { double v[]; } xs;
+layout(set = 0, binding = 1) readonly buffer YS { double v[]; } ys;
+layout(set = 0, binding = 2) readonly buffer WS { double v[]; } ws;
+layout(set = 0, binding = 3) readonly buffer PtOff { uint v[]; } ptOff;
+layout(set = 0, binding = 4) readonly buffer Model { uint v[]; } model;
+layout(set = 0, binding = 5) readonly buffer P0 { double v[]; } p0;
+layout(set = 0, binding = 6) readonly buffer LO { double v[]; } lo;
+layout(set = 0, binding = 7) readonly buffer HI { double v[]; } hi;
+layout(set = 0, binding = 8) writeonly buffer Params { double v[]; } params;
+layout(set = 0, binding = 9) writeonly buffer Costs { double v[]; } costs;
+layout(push_constant) uniform PC { uint nc; uint maxIter; uint pad0; uint pad1; } pc;
+
+shared double part[64 * 21];  // per-thread partials: A upper-tri(15)+g(5)+cost
+shared double sred[21];
+shared double sp[5], slo[5], shi[5], spt[5];
+shared double slam, scost, sptcost;
+shared uint sactive, sniter;
+
+// upper-tri index for 5x5, j<=k
+int tri(uint j, uint k) {
+    if (j > k) { uint t = j; j = k; k = t; }
+    return int(j * 5u - (j * (j - 1u)) / 2u + (k - j));
+}
+
+void main() {
+    uint c = gl_WorkGroupID.x;
+    uint tid = gl_LocalInvocationIndex;
+    uint pstart = ptOff.v[c];
+    uint pend = ptOff.v[c + 1u];
+    uint np = pend - pstart;
+    uint mc = model.v[c];
+    uint P = (mc == 0u) ? 2u : ((mc == 1u) ? 5u : 4u);
+    double T = xs.v[pend - 1u];
+    double y0 = ys.v[pstart];
+    double yend = ys.v[pend - 1u];
+
+    if (tid == 0u) {
+        for (uint j = 0u; j < 5u; ++j) {
+            sp[j]  = p0.v[c * 5u + j];
+            slo[j] = lo.v[c * 5u + j];
+            shi[j] = hi.v[c * 5u + j];
+        }
+        slam = 1e-3;
+        scost = 1e300;
+        sptcost = 1e300;
+        sactive = 1u;
+        sniter = 0u;
+    }
+    barrier();
+
+    for (uint it = 0u; it < pc.maxIter && sactive != 0u; ++it) {
+        // ── pass 1: residuals + central-diff jacobian -> normal eqs
+        double acc[21];
+        for (uint j = 0u; j < 21u; ++j) acc[j] = 0.0;
+        double lp[5];
+        for (uint j = 0u; j < 5u; ++j) lp[j] = sp[j];
+        for (uint i = pstart + tid; i < pend; i += 64u) {
+            double t = xs.v[i];
+            double w = ws.v[i];
+            double sw = sqrt(w);
+            double f0 = vpLmPredict(mc, t, T, y0, yend,
+                                    sp[0], sp[1], sp[2], sp[3], sp[4]);
+            double r = sw * (f0 - ys.v[i]);
+            acc[20] += r * r;
+            double Jv[5];
+            for (uint j = 0u; j < P; ++j) {
+                double h = 1e-5 * max(abs(sp[j]), 1e-2);
+                lp[j] = sp[j] + h;
+                double fp = vpLmPredict(mc, t, T, y0, yend,
+                                        lp[0], lp[1], lp[2], lp[3], lp[4]);
+                lp[j] = sp[j] - h;
+                double fm = vpLmPredict(mc, t, T, y0, yend,
+                                        lp[0], lp[1], lp[2], lp[3], lp[4]);
+                lp[j] = sp[j];
+                Jv[j] = sw * (fp - fm) / (2.0 * h);
+            }
+            for (uint j = 0u; j < P; ++j)
+                for (uint k = j; k < P; ++k)
+                    acc[tri(j, k)] += Jv[j] * Jv[k];
+            for (uint j = 0u; j < P; ++j) acc[15 + j] += Jv[j] * r;
+        }
+        for (uint j = 0u; j < 21u; ++j) part[tid * 21u + j] = acc[j];
+        barrier();
+        if (tid < 21u) {
+            double s = 0.0;
+            for (uint t2 = 0u; t2 < 64u; ++t2) s += part[t2 * 21u + tid];
+            sred[tid] = s;
+        }
+        barrier();
+
+        // ── thread 0: Cholesky (A + lambda*diag) solve for delta
+        if (tid == 0u) {
+            double L[25];
+            double delta[5];
+            bool solved = false;
+            for (uint attempt = 0u; attempt < 6u && !solved; ++attempt) {
+                for (uint j = 0u; j < 5u; ++j)
+                    for (uint k = 0u; k < 5u; ++k) L[j * 5u + k] = 0.0;
+                // expand upper-tri sred[0..14] into symmetric A; pad
+                // unused params with identity so delta stays 0.
+                for (uint j = 0u; j < 5u; ++j)
+                    for (uint k = j; k < 5u; ++k) {
+                        double a = (j < P && k < P) ? sred[tri(j, k)] : 0.0;
+                        if (j == k) {
+                            a = (j < P) ? a : 1.0;
+                            double d = (j < P) ? max(a, 1e-12) : 1.0;
+                            a += slam * d;
+                        }
+                        L[j * 5u + k] = a;
+                        L[k * 5u + j] = a;
+                    }
+                // Cholesky L = L*L^T (lower)
+                bool okc = true;
+                for (uint i = 0u; i < 5u && okc; ++i) {
+                    for (uint j = 0u; j <= i; ++j) {
+                        double s = L[i * 5u + j];
+                        for (uint k = 0u; k < j; ++k)
+                            s -= L[i * 5u + k] * L[j * 5u + k];
+                        if (i == j) {
+                            if (!(s > 0.0)) { okc = false; break; }
+                            L[i * 5u + i] = sqrt(s);
+                        } else {
+                            L[i * 5u + j] = s / L[j * 5u + j];
+                        }
+                    }
+                }
+                if (!okc) { slam *= 10.0; continue; }
+                // solve L y = -g, L^T d = y
+                double y[5];
+                for (uint i = 0u; i < 5u; ++i) {
+                    double s = -(i < P ? sred[15u + i] : 0.0);
+                    for (uint k = 0u; k < i; ++k) s -= L[i * 5u + k] * y[k];
+                    y[i] = s / L[i * 5u + i];
+                }
+                for (uint ii = 0u; ii < 5u; ++ii) {
+                    uint i = 4u - ii;
+                    double s = y[i];
+                    for (uint k = i + 1u; k < 5u; ++k)
+                        s -= L[k * 5u + i] * delta[k];
+                    delta[i] = s / L[i * 5u + i];
+                }
+                solved = true;
+            }
+            if (!solved) { slam *= 10.0; for (uint j=0u;j<5u;++j) delta[j]=0.0; }
+            for (uint j = 0u; j < 5u; ++j)
+                spt[j] = min(max(sp[j] + delta[j], slo[j]), shi[j]);
+            scost = sred[20];
+        }
+        barrier();
+
+        // ── pass 2: trial cost at spt
+        double cacc = 0.0;
+        for (uint i = pstart + tid; i < pend; i += 64u) {
+            double f = vpLmPredict(mc, xs.v[i], T, y0, yend,
+                                   spt[0], spt[1], spt[2], spt[3], spt[4]);
+            double r = ws.v[i] > 0.0 ? sqrt(ws.v[i]) * (f - ys.v[i]) : 0.0;
+            cacc += r * r;
+        }
+        part[tid * 21u] = cacc;
+        barrier();
+        if (tid == 0u) {
+            double s = 0.0;
+            for (uint t2 = 0u; t2 < 64u; ++t2) s += part[t2 * 21u];
+            sptcost = s;
+        }
+        barrier();
+
+        // ── LM accept/reject (thread 0, serial bookkeeping)
+        if (tid == 0u) {
+            ++sniter;
+            if (sptcost < scost) {
+                for (uint j = 0u; j < 5u; ++j) sp[j] = spt[j];
+                slam = max(slam * 0.3, 1e-9);
+                scost = sptcost;
+            } else {
+                slam = min(slam * 5.0, 1e12);
+                if (slam >= 1e12) sactive = 0u;
+            }
+            if (sniter >= pc.maxIter) sactive = 0u;
+        }
+        barrier();
+    }
+
+    if (tid == 0u) {
+        for (uint j = 0u; j < 5u; ++j) params.v[c * 5u + j] = sp[j];
+        costs.v[c] = scost;
+    }
+}
+)GLSL";
+
 } // namespace volcano::compute::kernels

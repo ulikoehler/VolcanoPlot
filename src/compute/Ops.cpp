@@ -650,4 +650,68 @@ bool dedupKeepLastF64(Context& ctx, const core::Buffer& keys,
         &pc, 16, groups1D(n));
 }
 
+// ── batched depol LM fit ──────────────────────────────────────────
+
+bool lmFitDepol(Context& ctx, const LmDepolInput& in,
+                std::span<double> paramsOut, std::span<double> costOut) {
+    const uint32_t nc = uint32_t(in.model.size());
+    const uint32_t np = uint32_t(in.xs.size());
+    if (nc == 0 || np == 0 || in.ptOff.size() != size_t(nc) + 1 ||
+        in.p0.size() != size_t(nc) * 5 || in.lo.size() != size_t(nc) * 5 ||
+        in.hi.size() != size_t(nc) * 5 || paramsOut.size() != size_t(nc) * 5 ||
+        costOut.size() != nc)
+        return false;
+    // Each curve needs >= 3 points (scipy parity) and monotonic offsets.
+    for (uint32_t c = 0; c < nc; ++c)
+        if (in.ptOff[c + 1] <= in.ptOff[c] + 2 ||
+            in.ptOff[c + 1] > np)
+            return false;
+    if (!gpuReady(ctx)) return false;
+    const Kernel* k = ctx.kernel(
+        "lmfit",
+        std::string("#version 450\n"
+                    "#extension GL_ARB_gpu_shader_fp64 : require\n") +
+            kernels::lmModel + kernels::lmFitKernel,
+        10, 16);
+    if (!k) return false;
+
+    auto upF64 = [&](std::span<const double> s) {
+        core::Buffer b = makeBuffer(ctx, vk::DeviceSize(s.size()) * 8);
+        upload(ctx, b,
+               std::span<const std::byte>(
+                   reinterpret_cast<const std::byte*>(s.data()),
+                   s.size() * 8));
+        return b;
+    };
+    auto upU32 = [&](std::span<const uint32_t> s) {
+        core::Buffer b = makeBuffer(ctx, vk::DeviceSize(s.size()) * 4);
+        upload(ctx, b,
+               std::span<const std::byte>(
+                   reinterpret_cast<const std::byte*>(s.data()),
+                   s.size() * 4));
+        return b;
+    };
+    core::Buffer bx = upF64(in.xs), by = upF64(in.ys), bw = upF64(in.ws);
+    core::Buffer bo = upU32(in.ptOff), bm = upU32(in.model);
+    core::Buffer bp0 = upF64(in.p0), blo = upF64(in.lo), bhi = upF64(in.hi);
+    core::Buffer bpar = makeBuffer(ctx, vk::DeviceSize(nc) * 5 * 8);
+    core::Buffer bcost = makeBuffer(ctx, vk::DeviceSize(nc) * 8);
+
+    struct { uint32_t nc, maxIter, p0, p1; } pc{nc, in.maxIter, 0, 0};
+    bool ok = ctx.dispatch(*k,
+        {bx.handle(), by.handle(), bw.handle(), bo.handle(),
+         bm.handle(), bp0.handle(), blo.handle(), bhi.handle(),
+         bpar.handle(), bcost.handle()},
+        &pc, 16, nc);
+    if (!ok) return false;
+    download(ctx, bpar,
+             std::span<std::byte>(
+                 reinterpret_cast<std::byte*>(paramsOut.data()),
+                 paramsOut.size() * 8));
+    return download(ctx, bcost,
+             std::span<std::byte>(
+                 reinterpret_cast<std::byte*>(costOut.data()),
+                 costOut.size() * 8));
+}
+
 } // namespace volcano::compute

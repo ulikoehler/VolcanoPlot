@@ -220,6 +220,164 @@ void dedupKeepLast(std::span<const double> keys,
     }
 }
 
+// ── batched depol LM fit (CPU reference) ──────────────────────────
+
+namespace {
+
+double lmShape(double t, double T, double tau, double beta) {
+    tau = std::max(tau, 1e-9);
+    beta = std::max(beta, 1e-9);
+    double end = std::exp(-std::pow(T / tau, beta));
+    return (std::exp(-std::pow(t / tau, beta)) - end) / (1.0 - end + 1e-12);
+}
+
+double lmBiexp(double t, double T, double tf, double tg) {
+    tf = std::max(tf, 1e-9);
+    double ts = tf + std::max(tg, 1e-9);
+    double tr = std::exp(-t / tf) - std::exp(-t / ts);
+    double tre = std::exp(-T / tf) - std::exp(-T / ts);
+    return tr - (t / std::max(T, 1e-9)) * tre;
+}
+
+double lmRing(double t, double T, double tr) {
+    tr = std::max(tr, 1e-9);
+    return std::exp(-t / tr) *
+           std::sin(6.283185307179586 * t / std::max(T, 1e-9));
+}
+
+double lmPredict(uint32_t m, double t, double T, double y0, double yend,
+                 const double* p) {
+    double base = yend + (y0 - yend) * lmShape(t, T, p[0], p[1]);
+    if (m == 1) return base + p[2] * lmBiexp(t, T, p[3], p[4]);
+    if (m == 2) return base + p[2] * lmRing(t, T, p[3]);
+    return base;
+}
+
+uint32_t lmPcount(uint32_t m) { return m == 0 ? 2 : (m == 1 ? 5 : 4); }
+
+// Solve (A + lambda*diag(A)) d = -g for the leading PxP SPD system.
+// A/g are length-5 arrays (upper-tri packed not needed here — full).
+bool lmSolve(std::array<std::array<double, 5>, 5>& A,
+             const std::array<double, 5>& g, double lambda,
+             uint32_t P, std::array<double, 5>& delta) {
+    double L[5][5]{};
+    for (uint32_t i = 0; i < 5; ++i)
+        for (uint32_t j = 0; j <= i; ++j) {
+            double a = (i < P && j < P) ? A[i][j]
+                       : (i == j && i >= P ? 1.0 : 0.0);
+            if (i == j) {
+                double d = (i < P) ? std::max(a, 1e-12) : 1.0;
+                a += lambda * d;
+            }
+            L[i][j] = a;
+        }
+    for (uint32_t i = 0; i < 5; ++i)
+        for (uint32_t j = 0; j < i; ++j)
+            L[j][i] = L[i][j];
+    for (uint32_t i = 0; i < 5; ++i) {
+        for (uint32_t j = 0; j <= i; ++j) {
+            double s = L[i][j];
+            for (uint32_t k = 0; k < j; ++k) s -= L[i][k] * L[j][k];
+            if (i == j) {
+                if (!(s > 0)) return false;
+                L[i][i] = std::sqrt(s);
+            } else {
+                L[i][j] = s / L[j][j];
+            }
+        }
+    }
+    double y[5];
+    for (uint32_t i = 0; i < 5; ++i) {
+        double s = -(i < P ? g[i] : 0.0);
+        for (uint32_t k = 0; k < i; ++k) s -= L[i][k] * y[k];
+        y[i] = s / L[i][i];
+    }
+    for (int i = 4; i >= 0; --i) {
+        double s = y[i];
+        for (uint32_t k = uint32_t(i) + 1; k < 5; ++k)
+            s -= L[k][i] * delta[k];
+        delta[i] = s / L[i][i];
+    }
+    return true;
+}
+
+} // namespace
+
+void lmFitDepol(const LmDepolInput& in, std::span<double> paramsOut,
+                std::span<double> costOut) {
+    const uint32_t nc = uint32_t(in.model.size());
+    for (uint32_t c = 0; c < nc; ++c) {
+        const uint32_t b = in.ptOff[c], e = in.ptOff[c + 1];
+        const uint32_t m = in.model[c];
+        const uint32_t P = lmPcount(m);
+        const double T = in.xs[e - 1];
+        const double y0 = in.ys[b], yend = in.ys[e - 1];
+        std::array<double, 5> p{}, lo{}, hi{}, pt{};
+        for (uint32_t j = 0; j < 5; ++j) {
+            p[j] = in.p0[c * 5 + j];
+            lo[j] = in.lo[c * 5 + j];
+            hi[j] = in.hi[c * 5 + j];
+        }
+        double slam = 1e-3, cost = 1e300;
+        for (uint32_t it = 0; it < in.maxIter; ++it) {
+            std::array<std::array<double, 5>, 5> A{};
+            std::array<double, 5> g{};
+            for (uint32_t i = b; i < e; ++i) {
+                double sw = std::sqrt(in.ws[i]);
+                double f0 = lmPredict(m, in.xs[i], T, y0, yend, p.data());
+                double r = sw * (f0 - in.ys[i]);
+                double Jv[5];
+                for (uint32_t j = 0; j < P; ++j) {
+                    double h = 1e-5 * std::max(std::fabs(p[j]), 1e-2);
+                    double pj = p[j];
+                    p[j] = pj + h;
+                    double fp = lmPredict(m, in.xs[i], T, y0, yend,
+                                          p.data());
+                    p[j] = pj - h;
+                    double fm = lmPredict(m, in.xs[i], T, y0, yend,
+                                          p.data());
+                    p[j] = pj;
+                    Jv[j] = sw * (fp - fm) / (2 * h);
+                }
+                for (uint32_t j = 0; j < P; ++j) {
+                    g[j] += Jv[j] * r;
+                    for (uint32_t k = j; k < P; ++k)
+                        A[j][k] += Jv[j] * Jv[k];
+                }
+            }
+            for (uint32_t j = 0; j < P; ++j)
+                for (uint32_t k = 0; k < j; ++k) A[j][k] = A[k][j];
+            std::array<double, 5> delta{};
+            bool solved = false;
+            for (uint32_t att = 0; att < 6 && !solved; ++att) {
+                solved = lmSolve(A, g, slam, P, delta);
+                if (!solved) slam *= 10;
+            }
+            if (!solved) { slam *= 10; delta.fill(0); }
+            for (uint32_t j = 0; j < 5; ++j)
+                pt[j] = std::min(std::max(p[j] + delta[j], lo[j]), hi[j]);
+            double ct = 0;
+            for (uint32_t i = b; i < e; ++i) {
+                double f = lmPredict(m, in.xs[i], T, y0, yend, pt.data());
+                double r = in.ws[i] > 0 ? std::sqrt(in.ws[i]) * (f - in.ys[i])
+                                        : 0.0;
+                ct += r * r;
+            }
+            if (ct < cost && !std::isnan(ct)) {
+                p = pt;
+                slam = std::max(slam * 0.3, 1e-9);
+                cost = ct;
+            } else {
+                slam = std::min(slam * 5, 1e12);
+                if (slam >= 1e12) break;
+            }
+        }
+        // Final cost at the accepted params (cost var holds it).
+        for (uint32_t j = 0; j < 5; ++j) paramsOut[c * 5 + j] = p[j];
+        costOut[c] = cost;
+    }
+}
+
 } // namespace volcano::compute::cpu
 
 namespace volcano::compute {

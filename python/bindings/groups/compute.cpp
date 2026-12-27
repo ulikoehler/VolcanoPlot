@@ -313,6 +313,48 @@ void register_compute(py::module_& m) {
     "Keep-last dedup mask (u32, 1=keep) for (keys, payload=row-index) "
     "pairs; sorts internally. Survivors = pay[mask != 0].");
 
+    c.def("depol_fit", [](py::array_t<double> xs,
+                          py::array_t<double> ys,
+                          py::array_t<double> ws,
+                          py::array_t<uint32_t> pt_off,
+                          py::array_t<uint32_t> model,
+                          py::array_t<double> p0,
+                          py::array_t<double> lo,
+                          py::array_t<double> hi,
+                          uint32_t max_iter) {
+        auto X = asArray1D(xs, "xs"), Y = asArray1D(ys, "ys"),
+             W = asArray1D(ws, "ws");
+        auto PO = asArray1D(pt_off, "pt_off"),
+             M = asArray1D(model, "model");
+        auto P0 = asArray1D(p0, "p0"), LO = asArray1D(lo, "lo"),
+             HI = asArray1D(hi, "hi");
+        const size_t nc = M.size();
+        py::array_t<double> op(nc * 5), oc(nc);
+        volcano::compute::LmDepolInput in{
+            {X.data(), X.size()}, {Y.data(), Y.size()},
+            {W.data(), W.size()}, {PO.data(), PO.size()},
+            {M.data(), M.size()}, {P0.data(), P0.size()},
+            {LO.data(), LO.size()}, {HI.data(), HI.size()}, max_iter};
+        auto* cc = ctx();
+        bool ok = cc && cc->valid() && cc->backend() != Backend::Cpu &&
+                  volcano::compute::lmFitDepol(
+                      *cc, in,
+                      std::span<double>(op.mutable_data(), nc * 5),
+                      std::span<double>(oc.mutable_data(), nc));
+        if (!ok) {
+            volcano::compute::cpu::lmFitDepol(
+                in, std::span<double>(op.mutable_data(), nc * 5),
+                std::span<double>(oc.mutable_data(), nc));
+        }
+        return py::make_tuple(op, oc);
+    }, py::arg("xs"), py::arg("ys"), py::arg("ws"),
+    py::arg("pt_off"), py::arg("model"), py::arg("p0"), py::arg("lo"),
+    py::arg("hi"), py::arg("max_iter") = 40,
+    "Batched GPU Levenberg-Marquardt for depol models. xs/ys/ws are "
+    "flattened points; pt_off is nc+1 prefix offsets; model is 0="
+    "stretched_exp, 1=stretched_biexp, 2=stretched_ring; p0/lo/hi are "
+    "nc*5. Returns (params nc*5, cost nc).");
+
     c.def("crc64", [](py::bytes b) {
         char* buf = nullptr;
         Py_ssize_t len = 0;
