@@ -116,7 +116,13 @@ class TestLegendMarkerShapes:
         kw = {"label": "series"}
         if marker is not None:
             kw["marker"] = marker
-        ax.plot([0, 1], [0, 1], **kw)
+        # Pin the viewport and confine the data to the lower-left so
+        # the upper-right crop below contains only legend ink (a
+        # diagonal crossing the legend region would be picked up as
+        # the "handle" blob).
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+        ax.plot([0.0, 0.15], [0.0, 0.1], **kw)
         ax.legend()
         out = str(tmp_path / name)
         fig.savefig(out, dpi=100)
@@ -173,3 +179,55 @@ class TestLegendMarkerShapes:
         if blob.sum() > 0:
             spread = ys[blob].max() - ys[blob].min()
             assert spread < 8, f"unexpected marker blob (spread {spread})"
+
+
+class TestLegendBoxSize:
+    """Issue #15: legend box size must match matplotlib's packing
+    (legend.py _init_legend_box). The frame is detected via a magenta
+    edgecolor; expected sizes are matplotlib's measured frame bboxes
+    for the same fixtures (4x4in @100dpi, loc='upper left')."""
+
+    # (n entries, label length, legend kwargs, mpl frame w x h px)
+    CASES = [
+        (1, 5, {}, (99, 25)),
+        (4, 10, {}, (139, 89)),
+        (8, 15, {}, (179, 174)),
+        (8, 15, {"ncol": 2}, (342, 89)),
+        (6, 20, {"ncol": 3}, (342, 47)),
+        (4, 8, {"borderpad": 1.0, "labelspacing": 1.0}, (140, 127)),
+        (4, 8, {"handlelength": 4.0, "handletextpad": 2.0}, (167, 89)),
+        (10, 12, {"markerscale": 2.0}, (156, 217)),
+        (4, 8, {"title": "Header"}, (123, 111)),
+    ]
+
+    @staticmethod
+    def _frame_size(img):
+        r = img[:, :, 0].astype(int)
+        g = img[:, :, 1].astype(int)
+        b = img[:, :, 2].astype(int)
+        # ~1px anti-aliased magenta stroke → pinkish core pixels
+        m = (r > 200) & (b > 200) & ((r - g) > 60) & ((b - g) > 60)
+        m[int(img.shape[0] * 0.8):, :] = False
+        ys, xs = np.nonzero(m)
+        assert len(xs) > 0, "legend frame not found"
+        return int(xs.max() - xs.min()), int(ys.max() - ys.min())
+
+    @pytest.mark.parametrize("n,llen,kw,mpl_size", CASES)
+    def test_box_matches_mpl(self, tmp_path, n, llen, kw, mpl_size):
+        fig = vp.figure(figsize=(4, 4))
+        ax = vp.gca()
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+        for i in range(n):
+            ax.plot([0.05, 0.95], [0.9 - i * 0.02] * 2,
+                    label=("L" * llen) + str(i))
+        ax.legend(loc="upper left", edgecolor="magenta", **kw)
+        out = str(tmp_path / "legsize.png")
+        fig.savefig(out, dpi=100)
+        _, _, img = read_png(out)
+        vp.close(fig)
+        w, h = self._frame_size(img)
+        assert abs(w - mpl_size[0]) <= 3, (
+            f"legend width {w}px vs mpl {mpl_size[0]}px")
+        assert abs(h - mpl_size[1]) <= 3, (
+            f"legend height {h}px vs mpl {mpl_size[1]}px")

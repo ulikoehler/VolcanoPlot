@@ -330,9 +330,16 @@ private:
         float handleW = 0, textGap = 0, colGap = 0, rowSep = 0;
         float hAbove = 0, hBelow = 0, hBoxH = 0;
         float titleH = 0, titleScale = 1;
+        /// Baseline offset from the title row's top (typo ascent for
+        /// single-line titles, hhea ascent for multiline).
+        float titleAscent = 0;
         float firstAbove = 0;
         float dpi = 72.0f;
         int rows = 0, cols = 0;
+        /// mpl np.array_split column layout: column c holds entries
+        /// [colStart[c], colStart[c]+colCount[c]) — sizes differ by at
+        /// most one, extras in the first columns.
+        std::vector<int> colStart, colCount;
         std::vector<float> colW;
         std::vector<float> itemW, itemAbove, itemBelow;
     };

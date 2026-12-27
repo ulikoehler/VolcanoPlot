@@ -114,6 +114,15 @@ public:
     TextMetrics measureText(std::string_view text, float scale = 1.0f,
                             font_face* face = nullptr);
 
+    /// mpl text extents use the font's OS/2 typo metrics
+    /// (sTypoAscender above / |sTypoDescender| below the baseline),
+    /// not the hhea pair measureText() reports — e.g. DejaVu Sans typo
+    /// metrics sum to exactly 1em where hhea sums to ~1.16em. Returns
+    /// {ascent, descent} in pixels at `scale`; falls back to the face's
+    /// FreeType size metrics when no OS/2 table is present.
+    std::pair<float, float> fontTypoExtents(float scale = 1.0f,
+                                            font_face* face = nullptr);
+
     /// Serif face for the dejavuserif mathtext fontset (nullptr when the
     /// system has no DejaVu Serif). Shares the primary face's atlas.
     [[nodiscard]] font_face* serifFace() const noexcept { return serifFace_; }

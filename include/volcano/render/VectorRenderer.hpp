@@ -21,6 +21,10 @@ class VectorRenderer {
 public:
     /// Glyph metrics for layout (matches text::MeasureFn).
     using MeasureFn = text::MeasureFn;
+    /// mpl legend packing uses the font's OS/2 typo extents
+    /// ({ascent, descent} px at `scale`); may be null (hhea metrics
+    /// from `measure` are used instead).
+    using TypoFn = std::function<std::pair<float, float>(float scale)>;
     /// Raster fallback: render `plots` (a subset of `axes`' layers) onto
     /// a transparent RGBA buffer covering the whole figure canvas.
     /// Fills `rgba`/`w`/`h`; returns false when rasterization is
@@ -29,12 +33,11 @@ public:
         std::span<const plot::IPlot* const>,
         std::vector<uint8_t>& rgba, uint32_t& w, uint32_t& h)>;
 
-    /// `measure` may be null (falls back to a monospace-ish estimate).
-    /// `rasterize` may be null (non-native layers are skipped).
+    /// `measure`/`typo`/`rasterize` may be null (estimate fallbacks).
     VectorRenderer(MeasureFn measure, RasterFn rasterize,
-                   plot::Extent2D extent)
+                   plot::Extent2D extent, TypoFn typo = nullptr)
         : measure_(std::move(measure)), rasterize_(std::move(rasterize)),
-          extent_(extent) {}
+          extent_(extent), typo_(std::move(typo)) {}
 
     /// Emit the whole figure (must already be laid out + autoscaled).
     void render(const plot::Figure& fig, VectorCanvas& canvas);
@@ -98,6 +101,7 @@ private:
     MeasureFn measure_;
     RasterFn rasterize_;
     plot::Extent2D extent_;
+    TypoFn typo_;
 };
 
 } // namespace volcano::render

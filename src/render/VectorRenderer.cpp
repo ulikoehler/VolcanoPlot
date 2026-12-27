@@ -1241,7 +1241,8 @@ void VectorRenderer::emitLegendBox(VectorCanvas& c,
         Point2D anchor, float bx, float by, float forceW, float dpi) {
     const float scale = lg.font.size * dpi / (72.0f * 16.0f);
     const float fontPx = 16.0f * scale;
-    const float pad = lg.borderPad * fontPx + (lg.fancyBox ? 2.0f : 0.0f);
+    // mpl FancyBboxPatch boxstyle pad=0 — fancybox adds no padding.
+    const float pad = lg.borderPad * fontPx;
     const float handleW = lg.handleLength * fontPx;
     const float textGap = lg.handleTextPad * fontPx;
     const float colGap = lg.columnSpacing * fontPx;
@@ -1253,24 +1254,54 @@ void VectorRenderer::emitLegendBox(VectorCanvas& c,
     const float hAbove = hBoxH - hBelow;
 
     const int n = int(entries.size());
-    const int rows = lg.nrows > 0 ? lg.nrows
-        : (n + std::max(1, lg.ncols) - 1) / std::max(1, lg.ncols);
-    const int cols = (n + rows - 1) / rows;
+    // mpl np.array_split into `cols` columns: sizes differ by at most
+    // one, extras in the FIRST columns; empty trailing columns drop.
+    int cols;
+    if (lg.nrows > 0) {
+        cols = (n + lg.nrows - 1) / lg.nrows;
+    } else {
+        cols = std::max(1, lg.ncols);
+    }
+    std::vector<int> colStart(cols), colCount(cols);
+    {
+        const int base = n / cols, rem = n % cols;
+        int at = 0;
+        for (int c = 0; c < cols; ++c) {
+            colStart[c] = at;
+            colCount[c] = base + (c < rem ? 1 : 0);
+            at += colCount[c];
+        }
+        while (cols > 0 && colCount[cols - 1] == 0) --cols;
+        colStart.resize(cols);
+        colCount.resize(cols);
+    }
+    if (cols == 0) return;
+
+    // mpl packs rows with the font's OS/2 typo extents (see
+    // Renderer::measureLegend); single-line labels only.
+    const auto typo = typo_ ? typo_(scale) : std::pair{0.0f, 0.0f};
+    const bool haveTypo = typo.first > 0.0f && typo.second > 0.0f;
 
     struct ItemMetric { float ascent, above, below; };
     std::vector<ItemMetric> im(n);
     for (int i = 0; i < n; ++i) {
         auto m = measure(entries[i].label, scale);
         im[i].ascent = m.ascent;
-        im[i].above = std::max(m.ascent, hAbove);
-        im[i].below = std::max(m.height - m.ascent, hBelow);
+        const bool single =
+            entries[i].label.find('\n') == std::string::npos;
+        if (single && haveTypo) {
+            im[i].above = std::max(typo.first, hAbove);
+            im[i].below = std::max(typo.second, hBelow);
+        } else {
+            im[i].above = std::max(m.ascent, hAbove);
+            im[i].below = std::max(m.height - m.ascent, hBelow);
+        }
     }
 
     std::vector<float> colW(cols, 0.0f), colH(cols, 0.0f);
     for (int col = 0; col < cols; ++col)
-        for (int r = 0; r < rows; ++r) {
-            int idx = col * rows + r;
-            if (idx >= n) break;
+        for (int r = 0; r < colCount[col]; ++r) {
+            int idx = colStart[col] + r;
             colW[col] = std::max(colW[col],
                 handleW + textGap + measure(entries[idx].label, scale).width);
             colH[col] += im[idx].above + im[idx].below + (r ? rowSep : 0.0f);
@@ -1279,12 +1310,24 @@ void VectorRenderer::emitLegendBox(VectorCanvas& c,
     for (float w : colW) contentW += w;
     const float contentH = *std::ranges::max_element(colH);
 
-    float titleW = 0.0f, titleH = 0.0f;
+    float titleW = 0.0f, titleH = 0.0f, titleAscent = 0.0f;
     const float titleScale = lg.titleFont.size * dpi / (72.0f * 16.0f);
     if (!lg.title.empty()) {
         auto m = measure(lg.title, titleScale);
         titleW = m.width;
-        titleH = m.height;
+        if (lg.title.find('\n') == std::string::npos && typo_) {
+            const auto tt = typo_(titleScale);
+            if (tt.first > 0.0f && tt.second > 0.0f) {
+                titleH = tt.first + tt.second;
+                titleAscent = tt.first;
+            } else {
+                titleH = m.height;
+                titleAscent = m.ascent;
+            }
+        } else {
+            titleH = m.height;
+            titleAscent = m.ascent;
+        }
     }
     // mpl mode="expand": widen the box; columns share the extra width.
     float boxW = pad * 2 + std::max(contentW, titleW);
@@ -1294,7 +1337,10 @@ void VectorRenderer::emitLegendBox(VectorCanvas& c,
         contentW += extra;
         boxW = forceW;
     }
-    const float boxH = pad * 2 + titleH + rowSep + contentH;
+    // Empty title: mpl's TextArea("") drops out of the VPacker — no
+    // height and no labelspacing sep.
+    const float titleSep = titleH > 0.0f ? rowSep : 0.0f;
+    const float boxH = pad * 2 + titleH + titleSep + contentH;
 
     const float boxX = anchor.x - bx * boxW;
     const float boxY = anchor.y - (1.0f - by) * boxH;
@@ -1322,19 +1368,19 @@ void VectorRenderer::emitLegendBox(VectorCanvas& c,
     }
 
     float contentTop = boxY + pad;
-    if (!lg.title.empty()) {
+    if (titleH > 0.0f) {
         auto m = measure(lg.title, titleScale);
         richText(c, lg.title,
                  boxX + pad + std::max(0.0f, innerW - m.width) * alignF,
-                 contentTop + m.ascent, textColor, titleScale);
+                 contentTop + titleAscent, textColor, titleScale);
     }
-    contentTop += titleH + rowSep;
+    contentTop += titleH + titleSep;
 
     const auto labelColor = lg.labelColor.value_or(textColor);
     const float markerSize = fontPx * lg.markerScale;
     float firstAbove = 0.0f;
     for (int col = 0; col < cols; ++col)
-        firstAbove = std::max(firstAbove, im[col * rows].above);
+        firstAbove = std::max(firstAbove, im[colStart[col]].above);
 
     auto handlePoints = [&](const LegendVecEntry& e) {
         if (e.points >= 0) return e.points;
@@ -1356,9 +1402,8 @@ void VectorRenderer::emitLegendBox(VectorCanvas& c,
         for (int j = 0; j < col; ++j) colX += colW[j] + colGap;
         float baseline = contentTop + firstAbove;
         int prev = -1;
-        for (int r = 0; r < rows; ++r) {
-            const int i = col * rows + r;
-            if (i >= n) break;
+        for (int r = 0; r < colCount[col]; ++r) {
+            const int i = colStart[col] + r;
             if (prev >= 0)
                 baseline += im[prev].below + rowSep + im[i].above;
             prev = i;

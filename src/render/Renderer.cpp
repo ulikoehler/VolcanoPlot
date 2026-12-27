@@ -1592,7 +1592,10 @@ Renderer::measureLegend(const std::vector<LegendEntry>& entries,
     // pipeline (16px atlas reference at 72dpi).
     L.scale = lg.font.size * dpi / (72.0f * 16.0f);
     L.fontPx = 16.0f * L.scale;
-    L.pad = lg.borderPad * L.fontPx + (lg.fancyBox ? 2.0f : 0.0f);
+    // mpl legend.frameon draws a FancyBboxPatch with boxstyle pad=0 —
+    // fancybox rounds the corners but adds NO padding (rounding_size
+    // only affects the corner arcs). borderpad is the whole inset.
+    L.pad = lg.borderPad * L.fontPx;
     L.handleW = lg.handleLength * L.fontPx;
     L.textGap = lg.handleTextPad * L.fontPx;
     L.colGap = lg.columnSpacing * L.fontPx;
@@ -1605,13 +1608,42 @@ Renderer::measureLegend(const std::vector<LegendEntry>& entries,
     L.hBoxH = lg.handleHeight * L.fontPx - L.hBelow;
     L.hAbove = L.hBoxH - L.hBelow;
 
-    // Column-major split into columns (matplotlib: each column is a
-    // contiguous run of `rows` entries).
+    // Column split (matplotlib np.array_split into `cols` columns):
+    // column sizes differ by at most one entry, extras going to the
+    // FIRST columns — not a uniform `rows`-per-column fill.
     const int n = static_cast<int>(entries.size());
-    L.rows = lg.nrows > 0 ? lg.nrows
-                          : (n + std::max(1, lg.ncols) - 1) /
-                                std::max(1, lg.ncols);
-    L.cols = (n + L.rows - 1) / L.rows;
+    if (lg.nrows > 0) {
+        L.rows = lg.nrows;
+        L.cols = (n + L.rows - 1) / L.rows;
+    } else {
+        L.cols = std::max(1, lg.ncols);
+        L.rows = (n + L.cols - 1) / L.cols;
+    }
+    const int base = n / L.cols, rem = n % L.cols;
+    L.colStart.resize(L.cols);
+    L.colCount.resize(L.cols);
+    {
+        int at = 0;
+        for (int c = 0; c < L.cols; ++c) {
+            L.colStart[c] = at;
+            L.colCount[c] = base + (c < rem ? 1 : 0);
+            at += L.colCount[c];
+        }
+    }
+    // mpl filter(len, ...): trailing empty columns (n < ncols) are
+    // dropped entirely — they contribute no width.
+    while (L.cols > 0 && L.colCount[L.cols - 1] == 0) --L.cols;
+    L.colStart.resize(L.cols);
+    L.colCount.resize(L.cols);
+    if (L.cols == 0) { L.boxW = L.boxH = 0; return L; }
+
+    // mpl packs legend rows with the text's OS/2 typo extents
+    // (legend.py TextArea → Text.get_window_extent), not the hhea
+    // line metrics measureText() reports. Multiline labels keep the
+    // hhea path (typo extents only model a single line).
+    const auto legendFace = richTextFace(lg.font).face;
+    const auto [typoAsc, typoDesc] =
+        gpu().text().fontTypoExtents(L.scale, legendFace);
 
     // Measure each label once (mpl TextArea extents drive packing).
     L.itemW.resize(n);
@@ -1620,8 +1652,13 @@ Renderer::measureLegend(const std::vector<LegendEntry>& entries,
     for (int i = 0; i < n; ++i) {
         auto m = measureRichText(entries[i].label, L.scale);
         L.itemW[i] = m.width;
-        L.itemAbove[i] = std::max(m.ascent, L.hAbove);
-        L.itemBelow[i] = std::max(m.height - m.ascent, L.hBelow);
+        if (entries[i].label.find('\n') == std::string_view::npos) {
+            L.itemAbove[i] = std::max(typoAsc, L.hAbove);
+            L.itemBelow[i] = std::max(typoDesc, L.hBelow);
+        } else {
+            L.itemAbove[i] = std::max(m.ascent, L.hAbove);
+            L.itemBelow[i] = std::max(m.height - m.ascent, L.hBelow);
+        }
     }
 
     // Per-column width = handle + text gap + widest label in the column.
@@ -1631,9 +1668,8 @@ Renderer::measureLegend(const std::vector<LegendEntry>& entries,
     std::vector<float> colH(L.cols, 0.0f);
     for (int c = 0; c < L.cols; ++c) {
         float maxW = 0, h = 0;
-        for (int r = 0; r < L.rows; ++r) {
-            int idx = c * L.rows + r;
-            if (idx >= n) break;
+        for (int r = 0; r < L.colCount[c]; ++r) {
+            int idx = L.colStart[c] + r;
             maxW = std::max(maxW, L.itemW[idx]);
             h += L.itemAbove[idx] + L.itemBelow[idx] + (r ? L.rowSep : 0.0f);
         }
@@ -1646,22 +1682,34 @@ Renderer::measureLegend(const std::vector<LegendEntry>& entries,
     const float contentH = *std::ranges::max_element(colH);
 
     // Title row (mpl packs the title TextArea + labelspacing sep above
-    // the handle box; the sep applies even when the title is empty).
+    // the handle box). mpl's TextArea("") has a zero extent and drops
+    // out of get_visible_children, so an empty title adds neither
+    // height nor the sep — gate both on titleH > 0.
     float titleW = 0.0f;
     L.titleScale = lg.titleFont.size * dpi / (72.0f * 16.0f);
     if (!lg.title.empty()) {
         auto m = measureRichText(lg.title, L.titleScale);
         titleW = m.width;
-        L.titleH = m.height;
+        if (lg.title.find('\n') == std::string::npos) {
+            const auto [ta, td] = gpu().text().fontTypoExtents(
+                L.titleScale,
+                richTextFace(lg.titleFont).face);
+            L.titleH = ta + td;
+            L.titleAscent = ta;
+        } else {
+            L.titleH = m.height;
+            L.titleAscent = m.ascent;
+        }
     }
 
     L.boxW = L.pad * 2 + std::max(contentW, titleW);
-    L.boxH = L.pad * 2 + L.titleH + L.rowSep + contentH;
+    L.boxH = L.pad * 2 + L.titleH +
+             (L.titleH > 0.0f ? L.rowSep : 0.0f) + contentH;
 
     // mpl HPacker align="baseline": the first items' baselines align
     // across columns, so the tallest first item sets the shared line.
     for (int c = 0; c < L.cols; ++c)
-        L.firstAbove = std::max(L.firstAbove, L.itemAbove[c * L.rows]);
+        L.firstAbove = std::max(L.firstAbove, L.itemAbove[L.colStart[c]]);
     return L;
 }
 
@@ -1674,7 +1722,6 @@ plot::Rect2D Renderer::paintLegendBox(
     float forceW) {
     auto ext = backend_.extent();
     plot::Rect2D fullRect{0, 0, ext.width, ext.height};
-    const int n = static_cast<int>(entries.size());
     const float fontPx = L.fontPx;
     const float handleW = L.handleW, textGap = L.textGap;
     const float rowSep = L.rowSep;
@@ -1728,16 +1775,17 @@ plot::Rect2D Renderer::paintLegendBox(
     const float blockShift = std::max(0.0f, innerW - contentW) * alignF;
 
     // Title row; the handle box always follows a labelspacing sep below
-    // the title area (mpl VPacker sep).
+    // the title area — but only when a title is actually present (mpl's
+    // empty TextArea drops out of the VPacker, taking the sep with it).
     float contentTop = boxY + pad;
-    if (!lg.title.empty()) {
+    if (L.titleH > 0.0f) {
         auto m = measureRichText(lg.title, L.titleScale);
         drawRichText(cmd, fullRect, lg.title,
                      boxX + pad + std::max(0.0f, innerW - m.width) * alignF,
-                     contentTop + m.ascent, textColor, L.titleScale,
+                     contentTop + L.titleAscent, textColor, L.titleScale,
                      0.0f, plot::HAlign::Left, &lg.titleFont);
     }
-    contentTop += L.titleH + rowSep;
+    contentTop += L.titleH + (L.titleH > 0.0f ? rowSep : 0.0f);
 
     const auto labelColor = lg.labelColor.value_or(textColor);
     const float markerSize = fontPx * lg.markerScale;
@@ -1850,9 +1898,8 @@ plot::Rect2D Renderer::paintLegendBox(
         for (int j = 0; j < c; ++j) colX += colW[j] + colGap;
         float baseline = contentTop + L.firstAbove;
         int prev = -1;
-        for (int r = 0; r < L.rows; ++r) {
-            const int i = c * L.rows + r;
-            if (i >= n) break;
+        for (int r = 0; r < L.colCount[c]; ++r) {
+            const int i = L.colStart[c] + r;
             if (prev >= 0)
                 baseline += L.itemBelow[prev] + rowSep + L.itemAbove[i];
             prev = i;
@@ -3336,7 +3383,12 @@ std::optional<std::array<float, 4>> Renderer::measureContentBounds(
             return !rgba.empty();
         };
     VectorRenderer vr{std::move(measure), std::move(rasterize),
-                      plot::Extent2D{ext.width, ext.height}};
+                      plot::Extent2D{ext.width, ext.height},
+                      textReady_
+                          ? VectorRenderer::TypoFn{[this](float sc) {
+                                return gpu().text().fontTypoExtents(sc);
+                            }}
+                          : VectorRenderer::TypoFn{}};
     BoundsCanvas probe([this](std::string_view s, float sc) {
         auto m = gpu().text().measureText(s, sc);
         return text::TextMeasure{m.width, m.height, m.ascent};
@@ -3408,7 +3460,12 @@ bool Renderer::savefigVector(plot::Figure& figure,
         };
     auto probeMeasure = measure;  // copy — measure moves into vr below
     VectorRenderer vr{std::move(measure), std::move(rasterize),
-                      plot::Extent2D{ext.width, ext.height}};
+                      plot::Extent2D{ext.width, ext.height},
+                      textReady_
+                          ? VectorRenderer::TypoFn{[this](float sc) {
+                                return gpu().text().fontTypoExtents(sc);
+                            }}
+                          : VectorRenderer::TypoFn{}};
 
     // mpl transparent=True also clears every Axes patch (facecolor
     // 'none'), not just the figure patch.

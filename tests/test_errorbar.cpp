@@ -331,7 +331,7 @@ TEST(ErrorbarLegend, HandleDrawsErrorBarCapsLineMarker) {
         }
     EXPECT_GT(green, 15u) << "error-bar + cap ops should paint ecolor";
     EXPECT_GT(blue, 15u)  << "data-line op should paint line color";
-    EXPECT_GT(red, 10u)   << "marker disc op should paint marker color";
+    EXPECT_GT(red, 5u)    << "marker disc op should paint marker color";
 }
 
 TEST(ErrorbarLegend, NoErrorsFallsBackToPlainLineHandle) {

@@ -29,6 +29,8 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_OUTLINE_H
+#include FT_TRUETYPE_TABLES_H
+#include FT_TRUETYPE_IDS_H
 #include <hb.h>
 
 // glyb headers (must be included in dependency order — glyb headers
@@ -473,6 +475,30 @@ TextRenderer::measureText(std::string_view text, float scale,
     float height = ascent + descent + (lines - 1) * lineH;
     return {maxWidth * scale, height * scale, ascent * scale,
             (lines - 1) * lineH * scale};
+}
+
+std::pair<float, float>
+TextRenderer::fontTypoExtents(float scale, font_face* face) {
+    font_face* primary = face ? face : fontFace_;
+    if (!primary) return {0.0f, 0.0f};
+    auto* ftface = static_cast<font_face_ft*>(primary)->ftface;
+    float asc = 0.0f, desc = 0.0f;
+    if (auto* os2 = static_cast<const TT_OS2*>(
+            FT_Get_Sfnt_Table(ftface, FT_SFNT_OS2))) {
+        const float upem = float(ftface->units_per_EM);
+        if (upem > 0.0f) {
+            asc = float(os2->sTypoAscender) / upem;
+            desc = -float(os2->sTypoDescender) / upem;
+        }
+    }
+    if (asc <= 0.0f || desc <= 0.0f) {
+        auto* m = static_cast<font_face_ft*>(primary)
+                      ->get_metrics(kRefFontSize);
+        asc = m->ascender / 64.0f / 16.0f;
+        desc = -m->descender / 64.0f / 16.0f;
+    }
+    // Fractions of em → pixels at the 16px reference, then user scale.
+    return {asc * 16.0f * scale, desc * 16.0f * scale};
 }
 
 TextRenderer::TextRenderer() = default;
