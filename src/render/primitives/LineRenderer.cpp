@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <volcano/core/ShaderModule.hpp>
@@ -77,6 +78,8 @@ public:
     void bindExternalBuffer(GpuBuf buf, uint32_t count) override {
         externalBuf_ = buf;
         count_ = count;
+        extOwner_.reset();
+        hashValid_ = false;   // content unknown — never skip updates
     }
 
 private:
@@ -88,6 +91,13 @@ private:
     vk::UniquePipeline pipeline_;
     core::Buffer pointBuffer_;
     GpuBuf externalBuf_ = 0;
+    /// Keeps a shared-cache VkBuffer alive while externalBuf_ refers to
+    /// it (nullptr for private pointBuffer_ / bindExternalBuffer users).
+    std::shared_ptr<void> extOwner_;
+    /// Content hash of the resident point data — updatePoints() skips
+    /// the memcpy entirely when the series is unchanged (#9).
+    uint64_t boundH1_ = 0, boundH2_ = 0;
+    bool hashValid_ = false;
     VmaAllocator allocator_ = nullptr;
     plot::Color color_;
     float width_ = 1.0f;
@@ -182,30 +192,44 @@ void LineRendererVk::init() {
 
 void LineRendererVk::upload(std::span<const plot::Point2D> points,
                           plot::Color color, float width) {
-    const vk::Device device = svcs_->device();
-    const vk::Queue queue = svcs_->graphicsQueue();
-    const vk::CommandPool pool = svcs_->graphicsPool();
-    const VmaAllocator allocator = svcs_->allocator();
-    allocator_ = allocator;
-    core::BufferDesc d;
-    d.size = points.size_bytes();
-    d.usage = core::BufferUsage::VertexStorage;
-    d.hostVisible = true;   // dynamic data — in-place memcpy updates
-    pointBuffer_ = core::Buffer(allocator, d);
-    pointBuffer_.upload(device, queue, pool,
-                        std::as_bytes(std::span{points.data(), points.size()}));
+    allocator_ = svcs_->allocator();
+    // Shared-series cache (#9): identical data across plots/figures
+    // (e.g. per-language variants) uploads once. The renderer keeps the
+    // buffer alive via extOwner_; updatePoints() detaches on change.
+    uint64_t h1, h2;
+    VulkanGpuServices::hashPointSeries(points, h1, h2);
+    auto sh = svcs_->sharedPointSeries(points, h1, h2);
+    externalBuf_ = sh.buf;
+    extOwner_ = std::move(sh.owner);
+    count_ = sh.count;
+    capacity_ = 0;          // no private buffer while shared
+    boundH1_ = sh.hash1; boundH2_ = sh.hash2; hashValid_ = true;
     color_ = color;
     width_ = width;
-    count_ = static_cast<uint32_t>(points.size());
-    capacity_ = count_;
-    externalBuf_ = 0;
 }
 
 void LineRendererVk::updatePoints(std::span<const plot::Point2D> points) {
+    uint64_t h1, h2;
+    VulkanGpuServices::hashPointSeries(points, h1, h2);
+    // Unchanged series: the resident buffer already holds these exact
+    // bytes — skip the per-prepare memcpy entirely.
+    if (hashValid_ && h1 == boundH1_ && h2 == boundH2_) {
+        count_ = static_cast<uint32_t>(points.size());
+        return;
+    }
+    // Changed data on a shared binding: keep it simple and correct —
+    // detach to a private buffer rather than consulting the cache
+    // again (streaming updates rarely repeat).
+    if (extOwner_) {
+        extOwner_.reset();
+        externalBuf_ = 0;
+        capacity_ = 0;
+    }
     if (points.size() <= capacity_) {
         std::memcpy(pointBuffer_.mappedData(), points.data(),
                     points.size_bytes());
         count_ = static_cast<uint32_t>(points.size());
+        boundH1_ = h1; boundH2_ = h2; hashValid_ = true;
         return;
     }
     core::BufferDesc d;
@@ -217,6 +241,7 @@ void LineRendererVk::updatePoints(std::span<const plot::Point2D> points) {
                 points.size_bytes());
     count_ = static_cast<uint32_t>(points.size());
     capacity_ = count_;
+    boundH1_ = h1; boundH2_ = h2; hashValid_ = true;
 }
 
 void LineRendererVk::draw(Cmd& cmdRef, plot::Rect2D rect,

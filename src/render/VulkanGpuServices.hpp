@@ -19,6 +19,8 @@
 #include <vk_mem_alloc.h>
 
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <unordered_map>
 
 namespace volcano::render {
@@ -89,6 +91,30 @@ public:
     /// Adopt ownership of an existing core::Buffer under a fresh token —
     /// used by compute paths that allocate their own outputs.
     GpuBuf adoptBuffer(core::Buffer&& buf);
+
+    /// 128-bit content hash over a point series — the dedup key for
+    /// sharedPointSeries() and for LineRendererVk's unchanged-data
+    /// updatePoints() skip.
+    static void hashPointSeries(
+        std::span<const plot::Point2D> points,
+        uint64_t& h1, uint64_t& h2);
+
+    /// Uploaded-series cache (#9): identical point data plotted with
+    /// different styles (e.g. per-language variants) is uploaded once
+    /// and shared. Entries are host-visible VertexStorage buffers keyed
+    /// by content hash; the returned `owner` keeps the VkBuffer alive
+    /// so cache eviction only reclaims entries no renderer references.
+    struct SharedSeries {
+        GpuBuf buf = 0;
+        uint32_t count = 0;
+        std::shared_ptr<void> owner;
+        uint64_t hash1 = 0, hash2 = 0;
+    };
+    /// Get-or-create the shared upload for `points`. Always succeeds
+    /// unless the allocation throws.
+    [[nodiscard]] SharedSeries sharedPointSeries(
+        std::span<const plot::Point2D> points,
+        uint64_t hash1, uint64_t hash2);
 
     /// One-shot command recording + submit on the graphics queue —
     /// the primitive impls' upload path (mirrors core::OneTimeCommands).
@@ -189,6 +215,18 @@ private:
     /// Service-owned buffer registry (createBuffer/adoptBuffer).
     std::unordered_map<GpuBuf, core::Buffer> bufs_;
     GpuBuf nextBufToken_ = 1;
+
+    /// Uploaded point-series cache (#9) — see sharedPointSeries().
+    struct SeriesCacheEntry {
+        std::shared_ptr<core::Buffer> buf;
+        uint32_t count = 0;
+        uint64_t hash2 = 0;
+        uint64_t stamp = 0;
+    };
+    std::unordered_map<uint64_t, SeriesCacheEntry> seriesCache_;
+    uint64_t seriesStamp_ = 0;
+    size_t seriesCacheBytes_ = 0;
+    std::mutex seriesMutex_;
 
     /// Pre-pass command buffer for IPlot::preDraw compute work.
     std::optional<core::CommandBuffer> preCmd_;

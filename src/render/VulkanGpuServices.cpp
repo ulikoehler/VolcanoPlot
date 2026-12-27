@@ -28,8 +28,10 @@
 #include <algorithm>
 #include <filesystem>
 #include <cstring>
+#include <span>
 #include <stdexcept>
 #include <unordered_map>
+#include <vector>
 
 namespace volcano::render {
 
@@ -404,6 +406,75 @@ GpuBuf VulkanGpuServices::adoptBuffer(core::Buffer&& buf) {
     const GpuBuf token = (nextBufToken_++) | (uint64_t(1) << 63);
     bufs_.emplace(token, std::move(buf));
     return token;
+}
+
+void VulkanGpuServices::hashPointSeries(
+    std::span<const plot::Point2D> points, uint64_t& h1, uint64_t& h2) {
+    static_assert(sizeof(plot::Point2D) <= sizeof(uint64_t));
+    h1 = 0xcbf29ce484222325ull;
+    h2 = 0x9e3779b97f4a7c15ull;
+    for (const auto& p : points) {
+        uint64_t v = 0;
+        std::memcpy(&v, &p, sizeof(p));
+        h1 ^= v + 0x9e3779b97f4a7c15ull + (h1 << 6) + (h1 >> 2);
+        h1 *= 0x100000001b3ull;
+        h2 += v * 0xbf58476d1ce4e5b9ull;
+        h2 = (h2 << 31) | (h2 >> 33);
+        h2 *= 0x94d049bb133111ebull;
+    }
+    const uint64_t n = uint64_t(points.size());
+    h1 ^= n * 0x9e3779b97f4a7c15ull;
+    h2 ^= n + 0x632be59bd9b4e019ull;
+    h1 ^= h1 >> 29; h1 *= 0xbf58476d1ce4e5b9ull; h1 ^= h1 >> 32;
+    h2 ^= h2 >> 29; h2 *= 0x94d049bb133111ebull; h2 ^= h2 >> 32;
+}
+
+VulkanGpuServices::SharedSeries VulkanGpuServices::sharedPointSeries(
+    std::span<const plot::Point2D> points, uint64_t hash1, uint64_t hash2) {
+    constexpr size_t kMaxEntries = 256;
+    constexpr size_t kMaxBytes = size_t(512) << 20;
+    std::lock_guard lk(seriesMutex_);
+
+    if (auto it = seriesCache_.find(hash1);
+        it != seriesCache_.end() && it->second.hash2 == hash2 &&
+        it->second.buf->size() == points.size_bytes()) {
+        it->second.stamp = ++seriesStamp_;
+        return {GpuBuf(VkBuffer(it->second.buf->handle())),
+                it->second.count, it->second.buf, hash1, hash2};
+    }
+
+    core::BufferDesc d;
+    d.size = points.size_bytes();
+    d.usage = core::BufferUsage::VertexStorage;
+    d.hostVisible = true;   // dynamic data — in-place memcpy updates
+    auto buf = std::make_shared<core::Buffer>(allocator(), d);
+    buf->upload(device(), graphicsQueue(), graphicsPool(),
+                std::as_bytes(std::span{points.data(), points.size()}));
+
+    // Bound the cache: evict entries no renderer references
+    // (use_count()==1 → only this map holds them), oldest first.
+    auto evictable = [&] {
+        std::vector<uint64_t> dead;
+        for (const auto& [k, e] : seriesCache_)
+            if (e.buf.use_count() == 1) dead.push_back(k);
+        std::sort(dead.begin(), dead.end(), [&](uint64_t a, uint64_t b) {
+            return seriesCache_[a].stamp < seriesCache_[b].stamp;
+        });
+        for (uint64_t k : dead) {
+            if (seriesCache_.size() <= kMaxEntries &&
+                seriesCacheBytes_ <= kMaxBytes) break;
+            seriesCacheBytes_ -= seriesCache_[k].buf->size();
+            seriesCache_.erase(k);
+        }
+    };
+    evictable();
+
+    const uint32_t count = uint32_t(points.size());
+    auto [it, inserted] = seriesCache_.try_emplace(hash1);
+    if (!inserted) seriesCacheBytes_ -= it->second.buf->size();
+    it->second = SeriesCacheEntry{buf, count, hash2, ++seriesStamp_};
+    seriesCacheBytes_ += d.size;
+    return {GpuBuf(VkBuffer(buf->handle())), count, buf, hash1, hash2};
 }
 
 void VulkanGpuServices::oneTimeSubmit(std::function<void(vk::CommandBuffer)> fn) {

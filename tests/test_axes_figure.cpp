@@ -740,25 +740,52 @@ TEST(SetDataFastPath, LinePlotInPlaceUpdate) {
     auto c1 = img1.centroid(Pixel::red(), 60);
     ASSERT_GT(c1.count, 0u);
 
-    // Same-size update: buffer must be reused, axes+figure stale.
+    // First upload binds the shared-series cache (#9): identical data
+    // across plots shares one VkBuffer. A content change must detach
+    // to a private buffer (the shared one may back other plots).
     render::GpuBuf before = line.pointBuffer();
     line.setYdata(std::vector<float>{0.8f, 0.8f});
     EXPECT_TRUE(ax->stale());
     EXPECT_TRUE(fig.stale());
     auto img2 = h.render(fig);
-    EXPECT_EQ(line.pointBuffer(), before);   // in-place memcpy, no realloc
+    render::GpuBuf detached = line.pointBuffer();
+    EXPECT_NE(detached, before);
     auto c2 = img2.centroid(Pixel::red(), 60);
     ASSERT_GT(c2.count, 0u);
     // The line moved from data y=0.2 (low) to y=0.8 (high → low pixel y).
     EXPECT_LT(c2.y, c1.y - 20.0);
 
+    // Steady state: same-size updates reuse the private buffer in place.
+    line.setYdata(std::vector<float>{0.5f, 0.5f});
+    auto img2b = h.render(fig);
+    EXPECT_EQ(line.pointBuffer(), detached);
+    EXPECT_GT(img2b.countColor(Pixel::red(), 60), 0u);
+
     // Growth beyond capacity reallocates but still renders.
     line.setData(std::vector<float>{0, 0.5, 1},
                  std::vector<float>{0.8f, 0.2f, 0.8f});
     auto img3 = h.render(fig);
-    EXPECT_NE(line.pointBuffer(), before);
+    EXPECT_NE(line.pointBuffer(), detached);
     EXPECT_GT(img3.countColor(Pixel::red(), 60), 20u);
     EXPECT_FALSE(fig.stale());
+}
+
+TEST(SetDataFastPath, LinePlotSharesIdenticalSeries) {
+    PlotTestHarness h(128, 96, vk::SampleCountFlagBits::e1);
+    Figure fig;
+    auto* ax = fig.addAxes(0, 0);
+    ax->setStyle(flatTestStyle());
+    ax->setViewport({0, 1, 0, 1});
+    const std::vector<float> xs{0, 0.25f, 0.5f, 0.75f, 1};
+    const std::vector<float> ys{0.2f, 0.6f, 0.4f, 0.8f, 0.3f};
+    auto& a = ax->plot(xs, ys);
+    a.series().color = Color::red();
+    auto& b = ax->plot(xs, ys);   // same data, different style slot
+    b.series().color = Color::blue();
+    h.render(fig);
+    // The uploaded-series cache (#9) binds both plots to one VkBuffer.
+    EXPECT_EQ(a.pointBuffer(), b.pointBuffer());
+    EXPECT_NE(a.pointBuffer(), render::GpuBuf(0));
 }
 
 TEST(SetDataFastPath, ScatterPlotInPlaceUpdate) {
