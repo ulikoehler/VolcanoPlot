@@ -70,6 +70,13 @@ public:
         return renderer()->savefigVariants(figure_, variants, opts);
     }
 
+    std::vector<encode::VariantResult> savefigVariantsToMemory(
+        std::span<const encode::SaveVariant> variants,
+        const encode::SaveOptions& opts = {}) {
+        if (root_) return root_->savefigVariantsToMemory(variants, opts);
+        return renderer()->savefigVariantsToMemory(figure_, variants, opts);
+    }
+
     // Declaration order = destruction order (reversed): the figure
     // (whose plots hold GPU buffers) dies before the pooled bundle.
     std::shared_ptr<PyGpuBundle> bundle_;

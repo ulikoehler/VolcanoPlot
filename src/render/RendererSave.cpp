@@ -157,9 +157,9 @@ std::future<bool> Renderer::savefigAsync(
         });
 }
 
-std::vector<encode::VariantResult> Renderer::savefigVariants(
+std::vector<encode::VariantResult> Renderer::savefigVariantsImpl(
     plot::Figure& figure, std::span<const encode::SaveVariant> variants,
-    const encode::SaveOptions& options) {
+    const encode::SaveOptions& options, bool toMemory) {
     encode::SaveOptions base = options;
     SaveDpiScope dpiScope(*this, figure, base.dpi);
     base.canvasDpi = figure.style().dpi;
@@ -192,11 +192,28 @@ std::vector<encode::VariantResult> Renderer::savefigVariants(
             variantEncoder_.reset(); // CPU fallback
         }
     }
+    if (toMemory)
+        return encode::saveImageVariantsToMemory(
+            pixels, w, h, variants, base, variantEncoder_.get());
     return encode::saveImageVariants(pixels, w, h, variants, base,
                                      variantEncoder_.get());
 #else
+    if (toMemory)
+        return encode::saveImageVariantsToMemory(pixels, w, h, variants, base);
     return encode::saveImageVariants(pixels, w, h, variants, base);
 #endif
+}
+
+std::vector<encode::VariantResult> Renderer::savefigVariants(
+    plot::Figure& figure, std::span<const encode::SaveVariant> variants,
+    const encode::SaveOptions& options) {
+    return savefigVariantsImpl(figure, variants, options, false);
+}
+
+std::vector<encode::VariantResult> Renderer::savefigVariantsToMemory(
+    plot::Figure& figure, std::span<const encode::SaveVariant> variants,
+    const encode::SaveOptions& options) {
+    return savefigVariantsImpl(figure, variants, options, true);
 }
 
 std::future<std::vector<encode::VariantResult>>

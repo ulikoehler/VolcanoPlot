@@ -111,6 +111,15 @@ public:
         std::span<const encode::SaveVariant> variants,
         const encode::SaveOptions& baseOptions = {});
 
+    /// In-memory variant of savefigVariants: identical single-render
+    /// pipeline, but results carry the encoded bytes in
+    /// VariantResult::data and nothing is written to disk. Variant
+    /// paths act as labels only.
+    [[nodiscard]] std::vector<encode::VariantResult> savefigVariantsToMemory(
+        plot::Figure& figure,
+        std::span<const encode::SaveVariant> variants,
+        const encode::SaveOptions& baseOptions = {});
+
     /// Async variant of savefigVariants. CPU-only variant sets encode on
     /// a worker thread; GPU-using sets run synchronously on the caller
     /// (the renderer's Vulkan queue is not thread-safe) and return a
@@ -313,6 +322,11 @@ private:
     /// VOLCANO_PNG_LEVEL overrides) — shared by savefig/savefigAsync.
     static encode::SaveOptions resolveSaveOpts(encode::SaveOptions opts,
                                                encode::ImageFormat fmt);
+
+    /// Shared savefigVariants/savefigVariantsToMemory implementation.
+    std::vector<encode::VariantResult> savefigVariantsImpl(
+        plot::Figure& figure, std::span<const encode::SaveVariant> variants,
+        const encode::SaveOptions& options, bool toMemory);
 
     /// mpl savefig(dpi=N) renders at N dpi (fonts, ticks and markers are
     /// re-derived from points at that resolution) instead of upscaling
