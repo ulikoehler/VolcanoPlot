@@ -212,6 +212,50 @@ inline std::vector<float> toFloats(const py::object& obj, bool* isDate = nullptr
         py::object vals = obj.attr("values");
         if (py::isinstance<py::array>(vals)) return toFloats(vals, isDate);
     }
+    // Buffer-protocol objects (memoryview, array.array, Arrow buffers)
+    // — view as an ndarray (zero-copy when the dtype matches, one
+    // forcecast copy otherwise) instead of pybind's per-element Python
+    // iteration. Recursion lands back in the ndarray branch above.
+    if (PyObject_CheckBuffer(obj.ptr()) == 1) {
+        try {
+            py::array arr = py::array::ensure(
+                obj, py::array::c_style | py::array::forcecast);
+            if (arr) return toFloats(arr, isDate);
+        } catch (...) { /* fall through to the sequence cast */ }
+    }
+    // Arrow arrays don't expose the buffer protocol directly but carry
+    // .buffers() — [validity, values] for primitive types. Whitelist
+    // numeric-ish type names so a string/binary array can't be
+    // misread as its validity bitmap.
+    if (py::hasattr(obj, "buffers") && py::hasattr(obj, "type")) {
+        std::string t = py::str(obj.attr("type")).cast<std::string>();
+        static const char* kNumeric[] = {
+            "int", "uint", "float", "double", "decimal",
+            "date", "time", "timestamp", "duration",
+        };
+        bool numeric = false;
+        for (const char* k : kNumeric)
+            if (t.find(k) != std::string::npos) { numeric = true; break; }
+        if (numeric) {
+            try {
+                py::object bufsObj = obj.attr("buffers")();
+                if (!py::isinstance<py::sequence>(bufsObj))
+                    return obj.cast<std::vector<float>>();
+                py::sequence bufs =
+                    py::reinterpret_borrow<py::sequence>(bufsObj);
+                // values buffer is index 1 for primitive arrays
+                // (index 0 is the optional validity bitmap)
+                py::object vals;
+                for (size_t i = bufs.size(); i-- > 0;)
+                    if (!bufs[i].is_none() &&
+                        PyObject_CheckBuffer(bufs[i].ptr()) == 1) {
+                        vals = bufs[i].cast<py::object>();
+                        break;
+                    }
+                if (!vals.is_none()) return toFloats(vals, isDate);
+            } catch (...) { /* fall through */ }
+        }
+    }
     return obj.cast<std::vector<float>>();
 }
 /// toFloats that also accepts a bare scalar (mpl hlines/vlines y/x).
