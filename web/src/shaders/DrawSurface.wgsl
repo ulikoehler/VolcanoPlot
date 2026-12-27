@@ -55,7 +55,10 @@ struct VOut {
     var o : VOut;
     o.height = h;
     o.world = vec3f(nx, ny, h);
-    o.pos = U.vp * vec4f(p, 1.0);
+    // WebGPU NDC is y-up; the vp is Vulkan-convention (y-down) —
+    // negate cy so the image isn't vertically mirrored.
+    let c = U.vp * vec4f(p, 1.0);
+    o.pos = vec4f(c.x, -c.y, c.z, c.w);
     return o;
 }
 

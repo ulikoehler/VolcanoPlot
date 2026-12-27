@@ -51,8 +51,10 @@ fn gridLine(coord : f32, step : f32) -> f32 {
 }
 
 @fragment fn fs(in : VOut) -> @location(0) vec4f {
-    let nearPoint = unproject(vec3f(in.ndc, 0.0));
-    let farPoint = unproject(vec3f(in.ndc, 1.0));
+    // invVP expects Vulkan-convention clip coords (y-down); the
+    // fullscreen triangle's ndc is WebGPU y-up — negate y.
+    let nearPoint = unproject(vec3f(in.ndc.x, -in.ndc.y, 0.0));
+    let farPoint = unproject(vec3f(in.ndc.x, -in.ndc.y, 1.0));
     let rayDir = farPoint - nearPoint;
 
     var step = U.flags.w;
