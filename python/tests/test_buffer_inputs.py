@@ -78,12 +78,30 @@ class TestBufferInputs:
 
     def test_nan_gap_renders(self, fresh_figure, tmp_path):
         """NaN y-values split the line natively (no caller-side
-        break_holes needed) — the figure must still render."""
+        break_holes needed) — verify a real gap in the rendered pixels,
+        not just that savefig doesn't crash."""
+        import numpy as np
+        from PIL import Image
+
         ax = vp.gca()
         x = np.linspace(0, 10, 200)
         y = np.sin(x)
-        y[80:120] = np.nan
+        y[80:120] = np.nan  # data x in [4, 6] — middle fifth of the axis
         ax.plot(x, y)
         out = tmp_path / "nan.png"
         fresh_figure.savefig(str(out))
-        assert out.stat().st_size > 1000
+
+        img = np.array(Image.open(out).convert("RGB")).astype(int)
+        # The line is a saturated colour; axes spines/ticks/text are
+        # grey or black — select pixels with a strong channel spread.
+        spread = img.max(axis=2) - img.min(axis=2)
+        cols = np.where((spread > 40).any(axis=0))[0]
+        assert cols.size > 50, "no coloured line pixels found"
+        x0, x1 = cols.min(), cols.max()
+        # Columns inside the NaN band (middle ~20% of the data range)
+        # must be empty of line pixels.
+        band = (x0 + 0.42 * (x1 - x0), x0 + 0.58 * (x1 - x0))
+        band_cols = np.where((spread > 40).any(axis=0))[0]
+        band_cols = band_cols[(band_cols >= band[0]) & (band_cols <= band[1])]
+        assert band_cols.size == 0, (
+            f"line drawn across NaN gap: {band_cols.size} px in band")
