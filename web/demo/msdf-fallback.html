@@ -1,0 +1,27 @@
+<!doctype html>
+<html><body>
+<canvas id="c" width="640" height="480" style="width:640px;height:480px"></canvas>
+<script>Object.defineProperty(navigator, "gpu", { value: undefined });</script>
+<script type="module">
+import { createCanvas } from '/dist/bundle.mjs';
+import VolcanoPlot from '/dist/volcanoplot.js';
+
+window.vpDone = (async () => {
+    const vp = await createCanvas(document.getElementById('c'), VolcanoPlot);
+    window.vp = vp;
+    vp.setMsdfText(true);
+    const N = 64, xs = new Float32Array(N), ys = new Float32Array(N);
+    for (let i = 0; i < N; i++) { xs[i] = i/(N-1); ys[i] = Math.sin(i*0.3); }
+    vp.line(xs, ys, '#2060c0');
+    vp.title('MSDF text');
+    vp.xlabel('x axis');
+    const px = await vp.capture();
+    let dark = 0;
+    for (let i = 0; i < px.length; i += 4)
+        if (px[i] < 100 && px[i+1] < 100 && px[i+2] < 100) dark++;
+    return 'msdf dark=' + dark;
+})();
+window.vpDone.then(v => { window.vpResult = v; },
+                   e => { window.vpError = String(e.stack || e); });
+</script>
+</body></html>

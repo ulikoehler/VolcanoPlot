@@ -12,6 +12,7 @@ nav:
   - Microfeatures: MICROFEATURES.md
   - Gallery: gallery.md
   - Performance: PERFORMANCE.md
+  - Web (WebGPU/WASM): WEBGPU.md
   - API Reference: api.md
   - Matplotlib Migration: MIGRATION.md
 markdown_extensions:

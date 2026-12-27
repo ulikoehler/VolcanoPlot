@@ -201,7 +201,8 @@ const K_VERTEX = 1, K_STORAGE = 2, K_INDEX = 4, K_UNIFORM = 8,
       K_COPYSRC = 16, K_INDIRECT = 32;
 
 interface BufEntry { buf: GPUBuffer; size: number }
-interface TexEntry { tex: GPUTexture; view: GPUTextureView }
+interface TexEntry { tex: GPUTexture; view: GPUTextureView;
+                     msdf?: boolean }
 
 const TEXFMTS: GPUTextureFormat[] = ['r8unorm', 'rgba8unorm', 'r32float'];
 
@@ -1182,14 +1183,18 @@ fn cs(@builtin(global_invocation_id) gid : vec3u) {
             const h = p.getUint32(0, true);
             this.textures.get(h)?.tex.destroy();
             const w = p.getUint32(4, true), hh = p.getUint32(8, true);
-            const fmt = TEXFMTS[p.getUint8(12)] ?? 'rgba8unorm';
+            const code = p.getUint8(12);
+            // fmt code 3 = rgba8unorm MSDF glyph atlas (median-of-3 SDF).
+            const fmt = code === 3 ? 'rgba8unorm'
+                : (TEXFMTS[code] ?? 'rgba8unorm');
             const tex = this.device.createTexture({
                 size: { width: w, height: hh },
                 format: fmt,
                 usage: GPUTextureUsage.TEXTURE_BINDING |
                        GPUTextureUsage.COPY_DST,
             });
-            this.textures.set(h, { tex, view: tex.createView() });
+            this.textures.set(h, { tex, view: tex.createView(),
+                                   msdf: code === 3 });
             break;
         }
         case Op.WriteTexture: {
@@ -2194,6 +2199,9 @@ fn cs(@builtin(global_invocation_id) gid : vec3u) {
             this.scissor(pass, p);
             const qOff = this.scratchWrite(r.bulk(p, 20));
             const ubo = new Float32Array(6); ubo.set(canvasWH, 0);
+            // pad.x flags an MSDF atlas (fmt code 3) for the shader.
+            ubo[2] = this.textures.get(p.getUint32(16, true))?.msdf
+                ? 1 : 0;
             const off = this.uboWrite(ubo);
             pass.setPipeline(this.activePipes.get('text')!);
             pass.setBindGroup(0, this.bindGroup('text', [

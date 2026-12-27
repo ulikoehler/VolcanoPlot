@@ -248,8 +248,12 @@ private:
             atlasTex_ = 0;
         }
         if (!atlasTex_) {
-            atlasTex_ = s_->createTextureRaw(uint32_t(w), uint32_t(h),
-                                             depth == 1 ? 0 : 1);
+            // fmt: 0 = r8unorm gray, 1 = rgba8unorm color bitmap,
+            // 3 = rgba8unorm MSDF (median-of-3 in the text shader).
+            const uint8_t fmt = depth == 1 ? 0 :
+                fontManager_->color_enabled ? 1 :
+                fontManager_->msdf_enabled ? 3 : 1;
+            atlasTex_ = s_->createTextureRaw(uint32_t(w), uint32_t(h), fmt);
             atlasW_ = w; atlasH_ = h;
         }
         s_->writeTextureRaw(atlasTex_, 0, 0, uint32_t(w), uint32_t(h),

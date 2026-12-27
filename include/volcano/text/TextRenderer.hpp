@@ -212,4 +212,11 @@ protected:
     size_t glyphCount() const;
 };
 
+/// Web (Emscripten) opt-in for MSDF glyph atlases: vector-crisp text at
+/// any scale via median-of-3 SDF sampling in the text shader, at the
+/// cost of a multi-second one-time glyph generation pass (no persistent
+/// atlas cache in the browser). Native builds always use MSDF; this is
+/// a no-op there. Call before the first render.
+void setMsdfTextEnabled(bool on);
+
 } // namespace volcano::text

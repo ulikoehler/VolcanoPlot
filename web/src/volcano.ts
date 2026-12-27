@@ -161,6 +161,7 @@ interface VolcanoModule {
                 corner: number, mode: number): number;
     _vp_quiverkey(a: number, x: number, y: number, u: number,
                   quiverHandle: number, label: string): number;
+    _vp_setMsdfText(on: number): void;
     HEAPU8: Uint8Array<ArrayBuffer>;
 }
 export type OffloadMode = 'auto' | 'gpu' | 'cpu';
@@ -286,6 +287,60 @@ export class VolcanoCanvas {
         }
         return this.interp.capture(frame, this.canvas.width,
                                    this.canvas.height);
+    }
+
+    /** Opt-in MSDF glyph atlas (WebGPU + Canvas2D fallback): crisper
+     * vector-like text at any zoom. Costs a multi-second one-time
+     * glyph-generation pass in wasm (no persistent cache). Call before
+     * the first render; native builds always use MSDF. */
+    setMsdfText(on: boolean) { this.mod._vp_setMsdfText(on ? 1 : 0); }
+
+    /** Render an animated frame sequence and encode it to a video
+     * Blob via canvas.captureStream + MediaRecorder (WebM). `onFrame`
+     * runs before each render so the caller can update data or camera;
+     * the recording lasts `frames / fps` seconds of wall time. */
+    async exportVideo(opts: {
+        fps?: number;
+        frames?: number;
+        duration?: number;
+        onFrame?: (i: number, t: number) => void;
+        mimeType?: string;
+    } = {}): Promise<Blob> {
+        this.checkLive();
+        if (typeof MediaRecorder === 'undefined' ||
+            typeof this.canvas.captureStream !== 'function')
+            throw new Error('MediaRecorder/captureStream unavailable');
+        const fps = opts.fps ?? 30;
+        const frames = opts.frames ??
+            Math.max(1, Math.round((opts.duration ?? 1) * fps));
+        const candidates = opts.mimeType
+            ? [opts.mimeType]
+            : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8',
+               'video/webm'];
+        const mimeType = candidates.find(m => MediaRecorder.isTypeSupported(m))
+            ?? '';
+        const stream = this.canvas.captureStream(fps);
+        const rec = new MediaRecorder(stream,
+            mimeType ? { mimeType } : undefined);
+        const chunks: Blob[] = [];
+        rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+        const done = new Promise<Blob>((res, rej) => {
+            rec.onstop = () => res(new Blob(chunks,
+                { type: rec.mimeType || 'video/webm' }));
+            rec.onerror = () => rej(new Error('MediaRecorder failed'));
+        });
+        rec.start();
+        const frameMs = 1000 / fps;
+        for (let i = 0; i < frames; i++) {
+            opts.onFrame?.(i, i / fps);
+            this.render();
+            // Yield to the compositor so captureStream sees the frame;
+            // sleep the remainder of the frame interval.
+            await new Promise(r => setTimeout(r, frameMs));
+        }
+        rec.stop();
+        stream.getTracks().forEach(t => t.stop());
+        return done;
     }
 
     /** Stage JS data into the WASM heap (zero-copy for C++). */

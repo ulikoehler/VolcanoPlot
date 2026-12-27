@@ -479,6 +479,52 @@ export class Canvas2DInterpreter {
         return cv;
     }
 
+    /// Rasterize one MSDF glyph quad into `tc`'s tw×th canvas: median-of-3
+    /// SDF with ~1 px smoothstep AA — same math as DrawTextQuads.wgsl and
+    /// the native GLSL text shader (msdfgen range = 8 atlas px).
+    private msdfGlyph(tc: CanvasRenderingContext2D, tw: number, th: number,
+                      data: Uint8Array, aw: number, ah: number,
+                      ax0: number, ay0: number, ax1: number, ay1: number,
+                      rgb: readonly number[], alpha: number) {
+        const img = tc.createImageData(tw, th);
+        const d = img.data;
+        const sx = (ax1 - ax0) / tw, sy = (ay1 - ay0) / th;
+        const atlasPerPx = (sx + sy) * 0.5;
+        const cr = rgb[0] * 255, cg = rgb[1] * 255, cb = rgb[2] * 255;
+        const va = alpha * 255;
+        for (let y = 0; y < th; y++) {
+            const gy = Math.min(Math.max(ay0 + (y + 0.5) * sy, 0),
+                                ah - 1.001);
+            const y0 = Math.floor(gy), fy = gy - y0;
+            const r0 = y0 * aw * 4, r1 = r0 + aw * 4;
+            for (let x = 0; x < tw; x++) {
+                const gx = Math.min(Math.max(ax0 + (x + 0.5) * sx, 0),
+                                    aw - 1.001);
+                const x0 = Math.floor(gx), fx = gx - x0;
+                const i00 = r0 + x0 * 4, i10 = i00 + 4,
+                      i01 = r1 + x0 * 4, i11 = i01 + 4;
+                let r = 0, g = 0, b = 0;
+                for (let c = 0; c < 3; c++) {
+                    const top = data[i00 + c] +
+                        (data[i10 + c] - data[i00 + c]) * fx;
+                    const bot = data[i01 + c] +
+                        (data[i11 + c] - data[i01 + c]) * fx;
+                    const v = top + (bot - top) * fy;
+                    if (c === 0) r = v; else if (c === 1) g = v;
+                    else b = v;
+                }
+                const med = Math.max(Math.min(r, g),
+                                     Math.min(Math.max(r, g), b)) / 255;
+                const dScreen = (med - 0.5) * 16 / atlasPerPx;
+                const t = Math.min(Math.max(dScreen + 1, 0), 2) * 0.5;
+                const o = (y * tw + x) * 4;
+                d[o] = cr; d[o + 1] = cg; d[o + 2] = cb;
+                d[o + 3] = t * t * (3 - 2 * t) * va;
+            }
+        }
+        tc.putImageData(img, 0, 0);
+    }
+
     // ── 3D raster helpers ─────────────────────────────────────────
 
     private ensureDepth(): Float32Array {
@@ -1151,11 +1197,12 @@ export class Canvas2DInterpreter {
         }
         case Op.DrawTextQuads: {
             this.clip(ctx, p);
-            const at = this.atlas();
             const b = r.bulk(p, 20);
-            if (!at) { ctx.restore(); break; }
             const texH = this.textures.get(p.getUint32(16, true));
-            const aw = texH?.w ?? at.width, ah = texH?.h ?? at.height;
+            const msdf = texH?.fmt === 3 ? texH.data : undefined;
+            const at = this.atlas();
+            if (!at && !msdf) { ctx.restore(); break; }
+            const aw = texH?.w ?? at!.width, ah = texH?.h ?? at!.height;
             const q = new Float32Array(b.buffer, b.byteOffset,
                                        b.length / 4);
             const tmp = document.createElement('canvas');
@@ -1179,15 +1226,23 @@ export class Canvas2DInterpreter {
                 const w = Math.max(x1 - x0, 0.5),
                       h = Math.max(y1 - y0, 0.5);
                 tmp.width = Math.ceil(w); tmp.height = Math.ceil(h);
-                tc.globalCompositeOperation = 'copy';
-                tc.drawImage(at, u0 * aw, v0 * ah,
-                    Math.max((u1 - u0) * aw, 1),
-                    Math.max((v1 - v0) * ah, 1), 0, 0, w, h);
-                tc.globalCompositeOperation = 'source-in';
-                tc.fillStyle = css([q[i + 4], q[i + 5], q[i + 6], 1]);
-                tc.globalAlpha = q[i + 7];
-                tc.fillRect(0, 0, w, h);
-                tc.globalAlpha = 1;
+                if (msdf) {
+                    this.msdfGlyph(tc, tmp.width, tmp.height, msdf,
+                                   aw, ah, u0 * aw, v0 * ah,
+                                   u1 * aw, v1 * ah,
+                                   [q[i + 4], q[i + 5], q[i + 6]],
+                                   q[i + 7]);
+                } else {
+                    tc.globalCompositeOperation = 'copy';
+                    tc.drawImage(at!, u0 * aw, v0 * ah,
+                        Math.max((u1 - u0) * aw, 1),
+                        Math.max((v1 - v0) * ah, 1), 0, 0, w, h);
+                    tc.globalCompositeOperation = 'source-in';
+                    tc.fillStyle = css([q[i + 4], q[i + 5], q[i + 6], 1]);
+                    tc.globalAlpha = q[i + 7];
+                    tc.fillRect(0, 0, w, h);
+                    tc.globalAlpha = 1;
+                }
                 ctx.drawImage(tmp, x0, y0);
             }
             ctx.restore(); break;

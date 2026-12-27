@@ -72,6 +72,7 @@
 #include <volcano/plot/plots/Axes3DPlot.hpp>
 #include <volcano/plot/Colormap.hpp>
 #include <volcano/render/Offload.hpp>
+#include <volcano/text/TextRenderer.hpp>
 #include <algorithm>
 #include <limits>
 #include <unordered_map>
@@ -1179,5 +1180,7 @@ EMSCRIPTEN_BINDINGS(volcanoplot) {
         });
     em::function("_vp_mailboxDone",
         +[](uint32_t slot) { S().backend.opGpu().mailboxDone(slot); });
+    em::function("_vp_setMsdfText",
+        +[](bool on) { text::setMsdfTextEnabled(on); });
 }
 #endif // __EMSCRIPTEN__

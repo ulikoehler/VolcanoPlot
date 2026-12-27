@@ -221,6 +221,19 @@ font_face* faceFor(font_face* primary, font_face* fallback, uint32_t cp) {
     return primary;
 }
 
+/// Web opt-in for MSDF glyph atlases. Off by default under Emscripten:
+/// msdfgen generation is ~50-100 ms/glyph in wasm and there is no
+/// persistent atlas cache, so a full prepareAtlasGlyphs() pass stalls
+/// the page for seconds. Call setMsdfTextEnabled(true) before the
+/// first render to switch the atlas to RGBA MSDF (fmt code 3).
+static std::atomic<bool> g_msdfText{false};
+
+} // namespace
+
+void setMsdfTextEnabled(bool on) { g_msdfText = on; }
+
+namespace {
+
 /// font_manager_ft subclass that shares ONE atlas across all faces —
 /// fallback-face glyphs land in the same GPU texture (glyph entries are
 /// keyed by font_id). Also fixes upstream's uninitialized defaulAtlas.
@@ -233,17 +246,17 @@ public:
         // MSDF atlas: vector-crisp glyphs at any scale (median-of-3 in
         // the fragment shader) instead of the grayscale bitmap atlas.
 #ifdef __EMSCRIPTEN__
-        msdf_enabled = false;   // r8unorm gray atlas; msdfgen absent
-        msdf_autoload = false;
+        msdf_enabled = g_msdfText.load();
+        msdf_autoload = false;   // no on-disk cache under Emscripten
 #else
         msdf_enabled = true;
-#endif
         // Persist the MSDF atlas to the user cache dir — regenerating
         // ~350 glyphs through msdfgen costs ~8 s per process, which
         // dominates headless/test startup. The cache is keyed by font
         // path hash and lands in $XDG_CACHE_HOME/glyb (or
         // GLYB_ATLAS_CACHE_DIR).
         msdf_autoload = true;
+#endif
     }
 
     font_atlas* getCurrentAtlas(font_face* face) override {
