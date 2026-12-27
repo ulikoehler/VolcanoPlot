@@ -64,6 +64,13 @@ struct GpuBufferDesc {
     bool hostVisible = false; ///< CPU-writable (staging/update)
 };
 
+/// Diagnostic counters for the uploaded-series cache (#9) — backends
+/// without a shared series cache return zeros.
+struct SeriesCacheStats {
+    uint64_t hits = 0;     ///< get-or-create calls that reused an upload
+    uint64_t uploads = 0;  ///< actual GPU buffer uploads (cache misses)
+};
+
 /// Backend-neutral handle to a text face (impl detail lives in the
 /// text engine — see text/TextRenderer.hpp).
 class GpuServices {
@@ -72,6 +79,11 @@ public:
 
     /// Framebuffer extent in pixels — the draw-coordinate space.
     [[nodiscard]] virtual plot::Extent2D extent() const = 0;
+
+    /// Uploaded-series cache counters (diagnostics/tests, #9).
+    [[nodiscard]] virtual SeriesCacheStats seriesCacheStats() {
+        return {};
+    }
 
     /// Idempotent lazy init of the shared graphics renderers (the
     /// services may compile pipelines on first call).

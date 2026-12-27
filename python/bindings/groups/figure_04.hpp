@@ -229,6 +229,18 @@ inline void figure_004(py::class_<PyFigure, std::shared_ptr<PyFigure>>& cls_figu
              "filter, quality, compression_level, backend, metadata}. "
              "Returns a list of result dicts {path, ok, width, height, "
              "bytes, used_gpu, error}.");
+    // #9 diagnostics: uploaded-series cache counters for this figure's
+    // GPU bundle (shared by same-size figures — identical series across
+    // figures/languages upload once).
+    cls_figure_1.def("series_cache_stats",
+             [](const std::shared_ptr<PyFigure>& f) {
+                 auto s = f->renderer()->gpu().seriesCacheStats();
+                 py::dict d;
+                 d["hits"] = s.hits;
+                 d["uploads"] = s.uploads;
+                 return d;
+             },
+             "Uploaded-series cache counters {hits, uploads} (#9).");
 }
 
 } // namespace vpbind

@@ -145,9 +145,11 @@ VulkanGpuServices::SharedSeries VulkanGpuServices::sharedPointSeries(
         it != seriesCache_.end() && it->second.hash2 == hash2 &&
         it->second.buf->size() == points.size_bytes()) {
         it->second.stamp = ++seriesStamp_;
+        ++seriesCacheHits_;
         return {GpuBuf(VkBuffer(it->second.buf->handle())),
                 it->second.count, it->second.buf, hash1, hash2};
     }
+    ++seriesCacheUploads_;
 
     core::BufferDesc d;
     d.size = points.size_bytes();
@@ -181,6 +183,11 @@ VulkanGpuServices::SharedSeries VulkanGpuServices::sharedPointSeries(
     it->second = SeriesCacheEntry{buf, count, hash2, ++seriesStamp_};
     seriesCacheBytes_ += d.size;
     return {GpuBuf(VkBuffer(buf->handle())), count, buf, hash1, hash2};
+}
+
+SeriesCacheStats VulkanGpuServices::seriesCacheStats() {
+    std::lock_guard lk(seriesMutex_);
+    return {seriesCacheHits_, seriesCacheUploads_};
 }
 
 void VulkanGpuServices::oneTimeSubmit(std::function<void(vk::CommandBuffer)> fn) {

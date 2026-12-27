@@ -116,6 +116,9 @@ public:
         std::span<const plot::Point2D> points,
         uint64_t hash1, uint64_t hash2);
 
+    /// #9 diagnostics: cache hits vs. actual uploads.
+    [[nodiscard]] SeriesCacheStats seriesCacheStats() override;
+
     /// One-shot command recording + submit on the graphics queue —
     /// the primitive impls' upload path (mirrors core::OneTimeCommands).
     void oneTimeSubmit(std::function<void(vk::CommandBuffer)> fn);
@@ -226,6 +229,8 @@ private:
     std::unordered_map<uint64_t, SeriesCacheEntry> seriesCache_;
     uint64_t seriesStamp_ = 0;
     size_t seriesCacheBytes_ = 0;
+    uint64_t seriesCacheHits_ = 0;
+    uint64_t seriesCacheUploads_ = 0;
     std::mutex seriesMutex_;
 
     /// Pre-pass command buffer for IPlot::preDraw compute work.
