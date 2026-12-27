@@ -37,6 +37,11 @@ struct Axes3DConfig {
     /// tick labels by axisLabelPad (NDC).
     std::string xLabel, yLabel, zLabel;
     float axisLabelPad = 0.10f;
+    /// mpl set_xticks/set_yticks/set_zticks: explicit tick values per
+    /// axis (empty → MaxNLocator auto). Parallel label vectors override
+    /// the formatted text when non-empty (mpl labels= kwarg).
+    std::vector<float> xTicks, yTicks, zTicks;
+    std::vector<std::string> xTickLabels, yTickLabels, zTickLabels;
 };
 
 /// Draws the matplotlib Axes3D box: three pane faces (light gray), pane
@@ -57,11 +62,41 @@ public:
     [[nodiscard]] bool is3D() const override { return true; }
     Camera3D* camera3D() noexcept override { return &camera_; }
 
-    /// The data range the box spans.
+    /// The data range the box spans (raw autoscale union, unmargined).
     [[nodiscard]] const Viewport& range() const noexcept { return range_; }
+    /// The range the box actually displays: `range_` padded by the
+    /// axes autoscale margins (xmargin/ymargin/zmargin) on every axis
+    /// that is not manually limited — mpl get_*lim / get_w_lims and
+    /// the camera data box all see this.
+    [[nodiscard]] Viewport displayRange() const;
     /// matplotlib set_zlim-style update: replace the data range and
-    /// re-derive box geometry on the next prepare().
-    void setRange(const Viewport& v) { range_ = v; invalidate(); }
+    /// re-derive box geometry on the next prepare(). `manual` marks the
+    /// given axes as explicitly limited (no autoscale margin, and
+    /// cameraFor3D stops unioning them).
+    void setRange(const Viewport& v, bool manualX = false,
+                  bool manualY = false, bool manualZ = false) {
+        range_ = v;
+        manualX_ = manualX; manualY_ = manualY; manualZ_ = manualZ;
+        invalidate();
+    }
+    [[nodiscard]] bool manualX() const noexcept { return manualX_; }
+    [[nodiscard]] bool manualY() const noexcept { return manualY_; }
+    [[nodiscard]] bool manualZ() const noexcept { return manualZ_; }
+    /// mpl auto_scale_xyz: rebuild the box range from every 3D plot's
+    /// data contribution and clear the manual-limit flags.
+    void recomputeRange();
+    /// mpl set_xticks/set_yticks/set_zticks on the 3D axes.
+    void setXTickValues(std::vector<float> v,
+                        std::vector<std::string> labels = {});
+    void setYTickValues(std::vector<float> v,
+                        std::vector<std::string> labels = {});
+    void setZTickValues(std::vector<float> v,
+                        std::vector<std::string> labels = {});
+    /// mpl get_xticks/get_yticks/get_zticks: configured values when
+    /// set, else the last locator-computed ticks.
+    [[nodiscard]] const std::vector<float>& xTickValues() const;
+    [[nodiscard]] const std::vector<float>& yTickValues() const;
+    [[nodiscard]] const std::vector<float>& zTickValues() const;
     /// matplotlib set_xlabel/set_ylabel/set_zlabel.
     void setXLabel(std::string s) { config_.xLabel = std::move(s); invalidate(); }
     void setYLabel(std::string s) { config_.yLabel = std::move(s); invalidate(); }
@@ -82,6 +117,9 @@ private:
     Camera3D camera_;
     Viewport range_;
     Axes3DConfig config_;
+    bool manualX_ = false, manualY_ = false, manualZ_ = false;
+    /// Last locator-computed tick values (for get_*ticks round-trip).
+    std::vector<float> lastXTicks_, lastYTicks_, lastZTicks_;
     /// Raw world-space pane fills / grid+box edges — projected by the
     /// renderer (vertex shader on capable backends, CPU otherwise).
     std::vector<Point3D> paneTris_;

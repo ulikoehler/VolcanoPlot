@@ -202,7 +202,7 @@ inline void figure_002(py::class_<PyFigure, std::shared_ptr<PyFigure>>& cls_figu
                      kwd["labels"] =
                          py::reinterpret_borrow<py::object>(args[1]);
                  applyLegendKwargs(ls, kwd, f->fig().style().faceColor,
-                                   f->fig().style().edgeColor);
+                                   f->fig().style().edgeColor, f);
                  PyLegend leg{f, nullptr};
                  if (kwd.contains("handles"))
                      for (auto h : kwd["handles"].cast<py::sequence>())

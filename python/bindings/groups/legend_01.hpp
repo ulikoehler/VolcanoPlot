@@ -186,7 +186,8 @@ inline void legend_002(py::class_<PyLegend>& cls_legend_2, py::module_& m) {
                  if (!hm.is_none())
                      for (auto [k, h] : hm.cast<py::dict>()) {
                          auto fn = legendHandlerFn(
-                             py::reinterpret_borrow<py::object>(h));
+                             py::reinterpret_borrow<py::object>(h),
+                             l.owner);
                          for (auto t : legendKeyTypes(
                                   py::reinterpret_borrow<py::object>(k)))
                              ls.handlerMap[t] = fn;

@@ -48,6 +48,9 @@ void Navigation::forward() {
 }
 
 void Navigation::startDrag3D(const Event& e) {
+    // mpl Axes3D.disable_mouse_rotation: skip camera drags on axes
+    // that opted out.
+    if (e.inaxes && !e.inaxes->mouseRotationEnabled) return;
     // Collect every 3D camera on the axes (mpl rotates the whole scene).
     cams3D_.clear();
     for (auto& p : e.inaxes->plots()) {

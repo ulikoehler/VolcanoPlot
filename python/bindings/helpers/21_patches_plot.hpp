@@ -10,12 +10,16 @@ inline plot::Camera3D cameraFor3D(PyAxes& a, const plot::Viewport& v) {
         auto* box = dynamic_cast<plot::Axes3DPlot*>(p.get());
         if (!box) continue;
         // Union the new data range into the box (mpl 3D autoscaled box).
+        // Manually limited axes keep their limits (mpl set_*lim3d turns
+        // autoscale off for that axis).
         auto vr = box->range();
         auto uni = [](plot::Range& r, const plot::Range& o) {
             r.min = std::min(r.min, o.min); r.max = std::max(r.max, o.max);
         };
-        uni(vr.x, v.x); uni(vr.y, v.y); uni(vr.z, v.z);
-        box->setRange(vr);
+        if (!box->manualX()) uni(vr.x, v.x);
+        if (!box->manualY()) uni(vr.y, v.y);
+        if (!box->manualZ()) uni(vr.z, v.z);
+        box->setRange(vr, box->manualX(), box->manualY(), box->manualZ());
         for (auto& q : a.ax->plots())
             if (auto* cam = q->camera3D()) {
                 cam->dataMin = {vr.x.min, vr.y.min, vr.z.min};
@@ -301,5 +305,42 @@ template<typename T> plot::IPlot* artistPlot(T& t) {
     else if constexpr (requires { t.artist; }) return t.artist;
     else if constexpr (requires { t.cs; }) return t.cs;
     else return nullptr;
+}
+/// The first Axes3DPlot box on `a` (nullptr on 2D axes).
+inline plot::Axes3DPlot* firstAxes3D(plot::Axes& ax) {
+    for (auto& p : ax.plots())
+        if (auto* b = dynamic_cast<plot::Axes3DPlot*>(p.get()))
+            return b;
+    return nullptr;
+}
+/// mpl set_xlim3d/set_ylim3d/set_zlim3d: replace one axis of the 3D box
+/// range, mark it manual, and mirror into every camera's data box.
+inline void setLim3D(PyAxes& a, int axis, float lo, float hi) {
+    auto* box = firstAxes3D(*a.ax);
+    if (!box) return;
+    auto v = box->range();
+    plot::Range r{lo, hi};
+    switch (axis) {
+    case 0: v.x = r; break;
+    case 1: v.y = r; break;
+    default: v.z = r; break;
+    }
+    box->setRange(v, axis == 0 || box->manualX(),
+                  axis == 1 || box->manualY(),
+                  axis == 2 || box->manualZ());
+    // prepare() re-syncs every 3D camera's data box from displayRange().
+    a.ax->touch();
+}
+/// mpl get_xlim3d/get_ylim3d/get_zlim3d → (lo, hi) of the displayed
+/// 3D box (autoscale margins included, like mpl viewLim).
+inline py::tuple getLim3D(const PyAxes& a, int axis) {
+    if (auto* box = firstAxes3D(const_cast<plot::Axes&>(*a.ax))) {
+        const auto& dr = box->displayRange();
+        const auto& r = axis == 0 ? dr.x : axis == 1 ? dr.y : dr.z;
+        return py::make_tuple(r.min, r.max);
+    }
+    const auto& v = a.ax->viewport();
+    const auto& r = axis == 0 ? v.x : axis == 1 ? v.y : v.z;
+    return py::make_tuple(r.min, r.max);
 }
 } // namespace vpbind

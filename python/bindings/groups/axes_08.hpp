@@ -177,6 +177,19 @@ inline void axes_008(py::class_<PyAxes>& cls_axes_1) {
                  [](PyAxes& a, const py::object& ticks,
                     const py::object& labels, bool minor,
                     const py::kwargs& kw) {
+                     // mpl Axes3D: set_xticks configures the 3D box.
+                     if (auto* box = firstAxes3D(*a.ax)) {
+                         auto locs = ticks.is_none()
+                             ? std::vector<float>{} : toFloats(ticks);
+                         std::vector<std::string> labs;
+                         if (!labels.is_none())
+                             for (auto l : labels.cast<py::sequence>())
+                                 labs.push_back(l.cast<std::string>());
+                         box->setXTickValues(std::move(locs),
+                                             std::move(labs));
+                         a.ax->touch();
+                         return;
+                     }
                      axisSetTicks(*a.ax, true, ticks, labels, minor, kw);
                  },
                  py::arg("ticks"), py::arg("labels") = py::none(),
@@ -185,6 +198,18 @@ inline void axes_008(py::class_<PyAxes>& cls_axes_1) {
                  [](PyAxes& a, const py::object& ticks,
                     const py::object& labels, bool minor,
                     const py::kwargs& kw) {
+                     if (auto* box = firstAxes3D(*a.ax)) {
+                         auto locs = ticks.is_none()
+                             ? std::vector<float>{} : toFloats(ticks);
+                         std::vector<std::string> labs;
+                         if (!labels.is_none())
+                             for (auto l : labels.cast<py::sequence>())
+                                 labs.push_back(l.cast<std::string>());
+                         box->setYTickValues(std::move(locs),
+                                             std::move(labs));
+                         a.ax->touch();
+                         return;
+                     }
                      axisSetTicks(*a.ax, false, ticks, labels, minor, kw);
                  },
                  py::arg("ticks"), py::arg("labels") = py::none(),

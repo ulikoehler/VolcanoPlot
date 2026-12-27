@@ -123,23 +123,48 @@ inline void axes_009(py::class_<PyAxes>& cls_axes_1) {
                  },
                  py::arg("elev") = 30.0f, py::arg("azim") = -60.0f,
                  py::arg("roll") = 0.0f);
-    cls_axes_1.def("set_zlim",
-                 [](PyAxes& a, float lo, float hi) {
-                     for (auto& p : a.ax->plots()) {
-                         if (auto* box =
-                                 dynamic_cast<plot::Axes3DPlot*>(p.get())) {
-                             auto v = box->range();
-                             v.z = {lo, hi};
-                             box->setRange(v);
-                         }
-                         if (auto* cam = p->camera3D()) {
-                             cam->dataMin.z = lo;
-                             cam->dataMax.z = hi;
-                         }
-                     }
-                     a.ax->touch();
+    // mpl Axes3D set_xlim3d/set_ylim3d/set_zlim3d (+ legacy set_zlim).
+    for (int ax3 = 0; ax3 < 3; ++ax3) {
+        const char* names[3] = {"set_xlim3d", "set_ylim3d", "set_zlim3d"};
+        const char* gnames[3] = {"get_xlim3d", "get_ylim3d", "get_zlim3d"};
+        cls_axes_1.def(names[ax3],
+                 [ax3](PyAxes& a, float lo, float hi) {
+                     setLim3D(a, ax3, lo, hi);
                  },
                  py::arg("lo"), py::arg("hi"));
+        cls_axes_1.def(gnames[ax3],
+                 [ax3](const PyAxes& a) { return getLim3D(a, ax3); });
+    }
+    cls_axes_1.def("set_zlim",
+                 [](PyAxes& a, float lo, float hi) {
+                     setLim3D(a, 2, lo, hi);
+                 },
+                 py::arg("lo"), py::arg("hi"));
+    // mpl Axes3D.auto_scale_xyz: rebuild the box range from data.
+    cls_axes_1.def("auto_scale_xyz",
+                 [](PyAxes& a) {
+                     if (auto* box = firstAxes3D(*a.ax))
+                         box->recomputeRange();
+                     a.ax->touch();
+                 });
+    // mpl get_w_lims → (x0, x1, y0, y1, z0, z1) world limits.
+    cls_axes_1.def("get_w_lims",
+                 [](const PyAxes& a) {
+                     auto x = getLim3D(a, 0), y = getLim3D(a, 1),
+                          z = getLim3D(a, 2);
+                     return py::make_tuple(x[0], x[1], y[0], y[1],
+                                           z[0], z[1]);
+                 });
+    // mpl Axes3D zmargin.
+    cls_axes_1.def("set_zmargin",
+                 [](PyAxes& a, float m) { a.ax->setZMargin(m); });
+    cls_axes_1.def("get_zmargin",
+                 [](const PyAxes& a) { return a.ax->zMargin(); });
+    // mpl Axes3D mouse rotation toggle.
+    cls_axes_1.def("disable_mouse_rotation",
+                 [](PyAxes& a) { a.ax->mouseRotationEnabled = false; });
+    cls_axes_1.def("enable_mouse_rotation",
+                 [](PyAxes& a) { a.ax->mouseRotationEnabled = true; });
     cls_axes_1.def("set_zlabel",
                  [](PyAxes& a, const std::string& s) {
                      for (auto& p : a.ax->plots())
@@ -149,6 +174,31 @@ inline void axes_009(py::class_<PyAxes>& cls_axes_1) {
                      a.ax->touch();
                  },
                  py::arg("label"));
+    // mpl Axes3D.set_zticks/get_zticks (explicit box tick values).
+    cls_axes_1.def("set_zticks",
+                 [](PyAxes& a, const py::object& ticks,
+                    const py::object& labels) {
+                     if (auto* box = firstAxes3D(*a.ax)) {
+                         auto locs = ticks.is_none()
+                             ? std::vector<float>{}
+                             : toFloats(ticks);
+                         std::vector<std::string> labs;
+                         if (!labels.is_none())
+                             for (auto l : labels.cast<py::sequence>())
+                                 labs.push_back(l.cast<std::string>());
+                         box->setZTickValues(std::move(locs),
+                                             std::move(labs));
+                         a.ax->touch();
+                     }
+                 },
+                 py::arg("ticks"), py::arg("labels") = py::none());
+    cls_axes_1.def("get_zticks",
+                 [](const PyAxes& a) {
+                     if (auto* box = firstAxes3D(
+                             const_cast<plot::Axes&>(*a.ax)))
+                         return box->zTickValues();
+                     return std::vector<float>{};
+                 });
     cls_axes_1.def("set_projection", [](PyAxes& a, std::string p) {
                      a.ax->setProjection(p);
                  });

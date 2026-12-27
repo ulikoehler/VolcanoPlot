@@ -38,9 +38,71 @@ namespace volcano::render {
 /// layers; a handler_map entry overrides the plot's own handle.
 /// mpl handles= replaces collection; labels= overrides labels
 /// positionally; legend.reverse flips the order.
+/// Raw legend-entry gather for one axes under collection policy `lg`:
+/// explicit handles snapshot, else per-plot handlerMap/legendEntries.
+/// Label filtering, positional labels= and reverse are applied by the
+/// caller (they operate on the concatenated entry list).
+std::vector<Renderer::LegendEntry>
+Renderer::gatherLegendEntries(const plot::Axes& axes,
+                              const plot::LegendStyle& lg) {
+    std::vector<Renderer::LegendEntry> entries;
+    if (lg.explicitHandles) {
+        for (auto& h : *lg.explicitHandles)
+            entries.push_back(
+                {h.label, h.color, h.marker, h.points, h.lineWidthPt,
+                 h.edgeColor, h.markerShape, h.line, h.markerSizePt,
+                 h.ops});
+        return entries;
+    }
+    for (auto& plot : axes.plots()) {
+        if (auto it = lg.handlerMap.find(std::type_index(typeid(*plot)));
+            it != lg.handlerMap.end()) {
+            for (auto& h : it->second(*plot, axes))
+                entries.push_back({std::move(h.label), h.color, h.marker,
+                                   h.points, h.lineWidthPt, h.edgeColor,
+                                   h.markerShape, h.line, h.markerSizePt,
+                                   std::move(h.ops)});
+            continue;
+        }
+        for (auto& h : plot->legendEntries())
+            entries.push_back({std::move(h.label), h.color, h.marker,
+                               h.points, h.lineWidthPt, h.edgeColor,
+                               h.markerShape, h.line, h.markerSizePt,
+                               std::move(h.ops)});
+    }
+    return entries;
+}
+
+/// mpl get_legend_handles_labels tail: drop empty/'_'-labels (auto
+/// collection only), apply labels= positionally, reverse.
+void Renderer::finalizeLegendEntries(std::vector<Renderer::LegendEntry>& entries,
+                                     const plot::LegendStyle& lg,
+                                     bool explicitHs) {
+    if (!explicitHs)
+        std::erase_if(entries, [](const Renderer::LegendEntry& e) {
+            return e.label.empty() || e.label.front() == '_';
+        });
+    for (size_t i = 0; i < lg.explicitLabels.size() && i < entries.size();
+         ++i)
+        entries[i].label = lg.explicitLabels[i];
+    if (lg.reverse)
+        std::ranges::reverse(entries);
+}
+
 std::vector<Renderer::LegendEntry>
 Renderer::collectLegendEntries(const plot::Axes& axes) {
     const auto& lg = axes.style().legend;
+    auto entries = gatherLegendEntries(axes, lg);
+    finalizeLegendEntries(entries, lg, lg.explicitHandles.has_value());
+    return entries;
+}
+
+/// Figure-legend variant: the figure legend's own handler_map /
+/// handles= / labels= / reverse apply across every axes' artists
+/// (mpl fig.legend does not consult the per-axes legend styles).
+std::vector<Renderer::LegendEntry>
+Renderer::collectFigureLegendEntries(const plot::Figure& fig) {
+    const auto& lg = fig.figureLegend();
     std::vector<LegendEntry> entries;
     if (lg.explicitHandles) {
         for (auto& h : *lg.explicitHandles)
@@ -49,36 +111,15 @@ Renderer::collectLegendEntries(const plot::Axes& axes) {
                  h.edgeColor, h.markerShape, h.line, h.markerSizePt,
                  h.ops});
     } else {
-        for (auto& plot : axes.plots()) {
-            if (auto it = lg.handlerMap.find(std::type_index(typeid(*plot)));
-                it != lg.handlerMap.end()) {
-                for (auto& h : it->second(*plot))
-                    entries.push_back({std::move(h.label), h.color, h.marker,
-                                       h.points, h.lineWidthPt, h.edgeColor,
-                                       h.markerShape, h.line, h.markerSizePt,
-                                       std::move(h.ops)});
-                continue;
-            }
-            for (auto& h : plot->legendEntries())
-                entries.push_back({std::move(h.label), h.color, h.marker,
-                                   h.points, h.lineWidthPt, h.edgeColor,
-                                   h.markerShape, h.line, h.markerSizePt,
-                                   std::move(h.ops)});
+        for (auto& p : fig.placements()) {
+            if (!p.axes->visible()) continue;
+            auto es = gatherLegendEntries(*p.axes, lg);
+            entries.insert(entries.end(),
+                           std::make_move_iterator(es.begin()),
+                           std::make_move_iterator(es.end()));
         }
     }
-    // mpl get_legend_handles_labels: artists with empty labels or
-    // labels starting with '_' never enter the auto-collected legend.
-    // (explicitHandles= keeps mpl's trust-the-caller semantics: those
-    // entries survive regardless of label.)
-    if (!lg.explicitHandles)
-        std::erase_if(entries, [](const LegendEntry& e) {
-            return e.label.empty() || e.label.front() == '_';
-        });
-    for (size_t i = 0; i < lg.explicitLabels.size() && i < entries.size();
-         ++i)
-        entries[i].label = lg.explicitLabels[i];
-    if (lg.reverse)
-        std::ranges::reverse(entries);
+    finalizeLegendEntries(entries, lg, lg.explicitHandles.has_value());
     return entries;
 }
 
@@ -238,14 +279,7 @@ void Renderer::drawFigureLegend(render::Cmd& cmd,
     const auto& lg = fig.figureLegend();
     if (!graphicsReady_ || !textReady_ || !lg.visible) return;
 
-    std::vector<LegendEntry> entries;
-    for (auto& p : fig.placements()) {
-        if (!p.axes->visible()) continue;
-        auto es = collectLegendEntries(*p.axes);
-        entries.insert(entries.end(),
-                       std::make_move_iterator(es.begin()),
-                       std::make_move_iterator(es.end()));
-    }
+    auto entries = collectFigureLegendEntries(fig);
     if (entries.empty()) return;
 
     auto L = measureLegend(entries, lg, fig.style().dpi);

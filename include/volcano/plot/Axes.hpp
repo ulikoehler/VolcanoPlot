@@ -128,6 +128,9 @@ public:
     }
     [[nodiscard]] float marginX() const noexcept { return marginX_; }
     [[nodiscard]] float marginY() const noexcept { return marginY_; }
+    /// mpl Axes3D z-margin (autoscale padding on the 3D box z axis).
+    [[nodiscard]] float zMargin() const noexcept { return zMargin_; }
+    void setZMargin(float m) { zMargin_ = m; touch(); }
     /// mpl Axes.set_xmargin/set_ymargin — set one margin only.
     void setXMargin(float m) { marginX_ = m; }
     void setYMargin(float m) { marginY_ = m; }
@@ -990,6 +993,9 @@ public:
     /// mpl `ax.use_sticky_edges` (default True): artist sticky edges
     /// (e.g. a bar's baseline at 0) clamp the autoscale margin.
     bool useStickyEdges = true;
+    /// mpl Axes3D.enable/disable_mouse_rotation: when false, mouse drags
+    /// on this axes do not rotate the 3D cameras.
+    bool mouseRotationEnabled = true;
 
     /// Compute the data viewport using a GPU parallel min/max reduce over
     /// each layer's uploaded buffers. Falls back to CPU per-layer when a
@@ -1064,6 +1070,8 @@ private:
     bool manualX_ = false, manualY_ = false;
     /// Autoscale padding fraction (matplotlib axes.xmargin/ymargin = 0.05).
     float marginX_ = 0.05f, marginY_ = 0.05f;
+    /// mpl Axes3D zmargin — autoscale padding on the 3D box z axis.
+    float zMargin_ = 0.05f;
     AxisScale xScale_, yScale_;
     Projection projection_;
     std::vector<float> rgrids_, thetagrids_;

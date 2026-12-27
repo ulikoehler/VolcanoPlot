@@ -19,37 +19,47 @@ namespace volcano::render {
 
 
 std::vector<VectorRenderer::LegendVecEntry>
-VectorRenderer::collectVecLegendEntries(const plot::Axes& axes) {
-    const auto& lg = axes.style().legend;
+VectorRenderer::collectVecLegendEntries(const plot::Axes& axes,
+                                        const plot::LegendStyle* lgPtr,
+                                        bool finalize) {
+    const auto& lg = lgPtr ? *lgPtr : axes.style().legend;
     std::vector<LegendVecEntry> entries;
     if (lg.explicitHandles) {
         for (auto& h : *lg.explicitHandles)
             entries.push_back({h.label, h.color, h.marker, h.points,
                                h.edgeColor, h.lineWidthPt, h.markerShape,
                                h.line, h.markerSizePt, h.ops});
-    } else {
-        for (auto& plot : axes.plots()) {
-            if (auto it = lg.handlerMap.find(std::type_index(typeid(*plot)));
-                it != lg.handlerMap.end()) {
-                for (auto& h : it->second(*plot))
-                    entries.push_back(
-                        {std::move(h.label), h.color, h.marker, h.points,
-                         h.edgeColor, h.lineWidthPt, h.markerShape, h.line,
-                         h.markerSizePt, std::move(h.ops)});
-                continue;
-            }
-            for (auto& h : plot->legendEntries())
+        return entries;
+    }
+    for (auto& plot : axes.plots()) {
+        if (auto it = lg.handlerMap.find(std::type_index(typeid(*plot)));
+            it != lg.handlerMap.end()) {
+            for (auto& h : it->second(*plot, axes))
                 entries.push_back(
                     {std::move(h.label), h.color, h.marker, h.points,
                      h.edgeColor, h.lineWidthPt, h.markerShape, h.line,
                      h.markerSizePt, std::move(h.ops)});
+            continue;
         }
+        for (auto& h : plot->legendEntries())
+            entries.push_back(
+                {std::move(h.label), h.color, h.marker, h.points,
+                 h.edgeColor, h.lineWidthPt, h.markerShape, h.line,
+                 h.markerSizePt, std::move(h.ops)});
     }
-    for (size_t i = 0; i < lg.explicitLabels.size() && i < entries.size();
-         ++i)
-        entries[i].label = lg.explicitLabels[i];
-    if (lg.reverse)
-        std::ranges::reverse(entries);
+    if (finalize) {
+        // mpl get_legend_handles_labels: drop empty/'_'-labels for
+        // auto collection, then positional labels= + reverse.
+        if (!lg.explicitHandles)
+            std::erase_if(entries, [](const LegendVecEntry& e) {
+                return e.label.empty() || e.label.front() == '_';
+            });
+        for (size_t i = 0; i < lg.explicitLabels.size() &&
+                            i < entries.size(); ++i)
+            entries[i].label = lg.explicitLabels[i];
+        if (lg.reverse)
+            std::ranges::reverse(entries);
+    }
     return entries;
 }
 
@@ -125,12 +135,24 @@ void VectorRenderer::emitFigureLegend(const plot::Figure& fig,
     if (!lg.visible) return;
 
     std::vector<LegendVecEntry> entries;
-    for (const auto* p : fig.axesDrawOrder()) {
-        if (!p->axes->visible()) continue;
-        auto es = collectVecLegendEntries(*p->axes);
-        entries.insert(entries.end(),
-                       std::make_move_iterator(es.begin()),
-                       std::make_move_iterator(es.end()));
+    if (lg.explicitHandles) {
+        for (auto& h : *lg.explicitHandles)
+            entries.push_back({h.label, h.color, h.marker, h.points,
+                               h.edgeColor, h.lineWidthPt, h.markerShape,
+                               h.line, h.markerSizePt, h.ops});
+    } else {
+        for (const auto* p : fig.axesDrawOrder()) {
+            if (!p->axes->visible()) continue;
+            auto es = collectVecLegendEntries(*p->axes, &lg, false);
+            entries.insert(entries.end(),
+                           std::make_move_iterator(es.begin()),
+                           std::make_move_iterator(es.end()));
+        }
+        for (size_t i = 0; i < lg.explicitLabels.size() &&
+                            i < entries.size(); ++i)
+            entries[i].label = lg.explicitLabels[i];
+        if (lg.reverse)
+            std::ranges::reverse(entries);
     }
     if (entries.empty()) return;
 

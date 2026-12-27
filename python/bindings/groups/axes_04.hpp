@@ -83,7 +83,7 @@ inline void axes_004(py::class_<PyAxes>& cls_axes_1) {
                          kwd["labels"] =
                              py::reinterpret_borrow<py::object>(args[1]);
                      applyLegendKwargs(ls, kwd, a.ax->style().faceColor,
-                                       a.ax->style().edgeColor);
+                                       a.ax->style().edgeColor, a.owner);
                      PyLegend leg{a.owner, a.ax};
                      if (kwd.contains("handles"))
                          for (auto h : kwd["handles"].cast<py::sequence>())
@@ -233,10 +233,7 @@ inline void axes_004(py::class_<PyAxes>& cls_axes_1) {
                      return py::make_tuple(r.min, r.max);
                  });
     cls_axes_1.def("get_zlim",
-                 [](const PyAxes& a) {
-                     auto r = a.ax->viewport().z;
-                     return py::make_tuple(r.min, r.max);
-                 });
+                 [](const PyAxes& a) { return getLim3D(a, 2); });
     cls_axes_1.def("get_xbound",
                  [](const PyAxes& a) {
                      auto r = a.ax->viewport().x;

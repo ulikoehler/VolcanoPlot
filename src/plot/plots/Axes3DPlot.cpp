@@ -10,6 +10,7 @@
 #include <cmath>
 #include <format>
 #include <functional>
+#include <limits>
 
 namespace volcano::plot {
 namespace {
@@ -32,23 +33,94 @@ Axes3DPlot::Axes3DPlot(Camera3D camera, Viewport dataRange,
                        Axes3DConfig config)
     : camera_(camera), range_(dataRange), config_(std::move(config)) {}
 
+void Axes3DPlot::recomputeRange() {
+    if (!owner()) return;
+    constexpr float inf = std::numeric_limits<float>::infinity();
+    Viewport v{inf, -inf, inf, -inf, inf, -inf};
+    for (auto& p : owner()->plots()) {
+        if (p.get() == this || !p->camera3D()) continue;
+        p->contributeToAutoscale(v);
+    }
+    if (v.x.min <= v.x.max) range_.x = v.x;
+    if (v.y.min <= v.y.max) range_.y = v.y;
+    if (v.z.min <= v.z.max) range_.z = v.z;
+    manualX_ = manualY_ = manualZ_ = false;
+    invalidate();
+}
+
+void Axes3DPlot::setXTickValues(std::vector<float> v,
+                                std::vector<std::string> labels) {
+    config_.xTicks = std::move(v);
+    config_.xTickLabels = std::move(labels);
+    invalidate();
+}
+void Axes3DPlot::setYTickValues(std::vector<float> v,
+                                std::vector<std::string> labels) {
+    config_.yTicks = std::move(v);
+    config_.yTickLabels = std::move(labels);
+    invalidate();
+}
+void Axes3DPlot::setZTickValues(std::vector<float> v,
+                                std::vector<std::string> labels) {
+    config_.zTicks = std::move(v);
+    config_.zTickLabels = std::move(labels);
+    invalidate();
+}
+
+const std::vector<float>& Axes3DPlot::xTickValues() const {
+    return config_.xTicks.empty() ? lastXTicks_ : config_.xTicks;
+}
+const std::vector<float>& Axes3DPlot::yTickValues() const {
+    return config_.yTicks.empty() ? lastYTicks_ : config_.yTicks;
+}
+const std::vector<float>& Axes3DPlot::zTickValues() const {
+    return config_.zTicks.empty() ? lastZTicks_ : config_.zTicks;
+}
+
 void Axes3DPlot::contributeToAutoscale(Viewport& v) const {
     v.x = {std::min(v.x.min, range_.x.min), std::max(v.x.max, range_.x.max)};
     v.y = {std::min(v.y.min, range_.y.min), std::max(v.y.max, range_.y.max)};
     v.z = {std::min(v.z.min, range_.z.min), std::max(v.z.max, range_.z.max)};
 }
 
+Viewport Axes3DPlot::displayRange() const {
+    Viewport d = range_;
+    if (auto* o = owner()) {
+        auto pad = [](plot::Range& r, float m) {
+            float p = (r.max - r.min) * m;
+            r.min -= p; r.max += p;
+        };
+        if (!manualX_) pad(d.x, o->marginX());
+        if (!manualY_) pad(d.y, o->marginY());
+        if (!manualZ_) pad(d.z, o->zMargin());
+    }
+    return d;
+}
+
 void Axes3DPlot::prepare(render::Renderer& r) {
     // Idempotent: rebuild all cached geometry (invalidate() also clears).
     paneTris_.clear(); lineSegs_.clear(); axisSegs_.clear(); labels_.clear();
+
+    // mpl autoscale margins apply to the 3D box too — the camera data
+    // box (and therefore every 3D plot's projection) spans the padded
+    // display range, so panes/ticks/labels and data stay consistent.
+    const Viewport dr = displayRange();
+    camera_.dataMin = {dr.x.min, dr.y.min, dr.z.min};
+    camera_.dataMax = {dr.x.max, dr.y.max, dr.z.max};
+    if (owner())
+        for (auto& p : owner()->plots())
+            if (auto* c = p->camera3D()) {
+                c->dataMin = camera_.dataMin;
+                c->dataMax = camera_.dataMax;
+            }
     vp_ = camera_.viewProjection();
     const auto& vp = vp_;
 
-    float x0 = range_.x.min, x1 = range_.x.max;
-    float y0 = range_.y.min, y1 = range_.y.max;
-    float z0 = range_.z.min, z1 = range_.z.max;
+    const float x0 = dr.x.min, x1 = dr.x.max;
+    const float y0 = dr.y.min, y1 = dr.y.max;
+    const float z0 = dr.z.min, z1 = dr.z.max;
     float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = (z0 + z1) / 2;
-    (void)cz;
+    (void)cx; (void)cy; (void)cz;
 
     // Pane faces: the far side of each axis (opposite the camera eye).
     // With box normalization the eye is in box space centered at 0, so
@@ -73,14 +145,22 @@ void Axes3DPlot::prepare(render::Renderer& r) {
         quad(P(x0, y0, zp), P(x1, y0, zp), P(x1, y1, zp), P(x0, y1, zp));
     }
 
-    MaxNLocator loc(config_.tickBins);
-    auto xt = loc.tickValues(x0, x1);
-    auto yt = loc.tickValues(y0, y1);
-    auto zt = loc.tickValues(z0, z1);
     auto clipT = [](std::vector<float>& ts, float lo, float hi) {
         std::erase_if(ts, [&](float t) { return t < lo - 1e-6f || t > hi + 1e-6f; });
     };
-    clipT(xt, x0, x1); clipT(yt, y0, y1); clipT(zt, z0, z1);
+    MaxNLocator loc(config_.tickBins);
+    auto pickTicks = [&](const std::vector<float>& explicit_,
+                         std::vector<float>& last,
+                         float lo, float hi) {
+        std::vector<float> ts;
+        if (!explicit_.empty()) ts = explicit_;
+        else { ts = loc.tickValues(lo, hi); last = ts; }
+        clipT(ts, lo, hi);
+        return ts;
+    };
+    auto xt = pickTicks(config_.xTicks, lastXTicks_, x0, x1);
+    auto yt = pickTicks(config_.yTicks, lastYTicks_, y0, y1);
+    auto zt = pickTicks(config_.zTicks, lastZTicks_, z0, z1);
 
     auto seg = [&](Point3D a, Point3D b) {
         lineSegs_.push_back(a); lineSegs_.push_back(b);
@@ -128,6 +208,7 @@ void Axes3DPlot::prepare(render::Renderer& r) {
     // Tick marks protrude outward perpendicular to each edge (mpl
     // tick_out); labels are centered just beyond the marks.
     auto axisEdge = [&](Point2D a, Point2D b, const std::vector<float>& ts,
+                        const std::vector<std::string>& tickLabels,
                         const std::function<Point2D(float)>& tickPt,
                         const std::string& axisLabel) {
         axisSegs_.push_back(a); axisSegs_.push_back(b);
@@ -142,15 +223,20 @@ void Axes3DPlot::prepare(render::Renderer& r) {
         }
         ScalarFormatter fmt;
         fmt.setLocs(ts);  // uniform precision across labels, like mpl
-        for (float t : ts) {
+        for (size_t ti = 0; ti < ts.size(); ++ti) {
+            float t = ts[ti];
             Point2D p = tickPt(t);
             axisSegs_.push_back(p);
             axisSegs_.push_back({p.x + perp.x * config_.tickSize,
                                  p.y + perp.y * config_.tickSize});
-            if (config_.tickLabels)
+            if (config_.tickLabels) {
+                // mpl labels= kwarg overrides the formatted text.
+                std::string text =
+                    ti < tickLabels.size() ? tickLabels[ti]
+                                           : fmt.format(t, 0);
                 labels_.push_back({p.x + perp.x * config_.labelPad,
-                                   p.y + perp.y * config_.labelPad,
-                                   fmt.format(t, 0)});
+                                   p.y + perp.y * config_.labelPad, text});
+            }
         }
         // Axis label centered on the edge, beyond the tick labels
         // (matplotlib Axes3D set_xlabel/set_ylabel/set_zlabel).
@@ -159,11 +245,11 @@ void Axes3DPlot::prepare(render::Renderer& r) {
                                mid.y + perp.y * config_.axisLabelPad,
                                axisLabel});
     };
-    axisEdge(Pn(x0, yf, z0), Pn(x1, yf, z0), xt,
+    axisEdge(Pn(x0, yf, z0), Pn(x1, yf, z0), xt, config_.xTickLabels,
              [&](float t) { return Pn(t, yf, z0); }, config_.xLabel);
-    axisEdge(Pn(xf, y0, z0), Pn(xf, y1, z0), yt,
+    axisEdge(Pn(xf, y0, z0), Pn(xf, y1, z0), yt, config_.yTickLabels,
              [&](float t) { return Pn(xf, t, z0); }, config_.yLabel);
-    axisEdge(Pn(zx, zy, z0), Pn(zx, zy, z1), zt,
+    axisEdge(Pn(zx, zy, z0), Pn(zx, zy, z1), zt, config_.zTickLabels,
              [&](float t) { return Pn(zx, zy, t); }, config_.zLabel);
 
     if (!paneTris_.empty()) {

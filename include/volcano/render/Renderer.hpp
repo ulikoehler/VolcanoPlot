@@ -371,6 +371,19 @@ private:
         std::vector<float> itemW, itemAbove, itemBelow;
     };
     static std::vector<LegendEntry> collectLegendEntries(const plot::Axes& axes);
+    /// Raw entry gather under collection policy `lg` (no label
+    /// filtering / positional labels / reverse — caller applies).
+    static std::vector<LegendEntry>
+    gatherLegendEntries(const plot::Axes& axes, const plot::LegendStyle& lg);
+    /// mpl get_legend_handles_labels tail: empty/'_'-label drop,
+    /// positional labels=, reverse.
+    static void finalizeLegendEntries(std::vector<LegendEntry>& entries,
+                                      const plot::LegendStyle& lg,
+                                      bool explicitHs);
+    /// Figure-legend collection: the figure legend's own
+    /// handler_map/handles/labels/reverse apply across all axes.
+    static std::vector<LegendEntry>
+    collectFigureLegendEntries(const plot::Figure& fig);
     LegendLayout measureLegend(const std::vector<LegendEntry>& entries,
                                const plot::LegendStyle& lg, float dpi);
     /// forceW > 0 (mpl mode="expand" / 4-tuple bbox_to_anchor): the box

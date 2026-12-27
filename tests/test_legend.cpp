@@ -383,7 +383,7 @@ TEST(LegendHandlerMap, HandlerOverridesDefaultEntry) {
     auto& lg = lf.axes->legend();
     // mpl handler_map: LinePlot → two custom handles (red + blue).
     lg.handlerMap[std::type_index(typeid(LinePlot))] =
-        [](const IPlot&) {
+        [](const IPlot&, const Axes&) {
             return std::vector<LegendHandle>{
                 {"h-red", Color::red(), LegendMarker::Square},
                 {"h-blue", Color::blue(), LegendMarker::Square}};
@@ -410,7 +410,7 @@ TEST(LegendHandlerMap, UnhandledTypeFallsBackToLabel) {
     auto& lg = lf.axes->legend();
     // Handler registered for a different type — scatter falls back.
     lg.handlerMap[std::type_index(typeid(LinePlot))] =
-        [](const IPlot&) {
+        [](const IPlot&, const Axes&) {
             return std::vector<LegendHandle>{
                 {"x", Color::red(), LegendMarker::Square}};
         };

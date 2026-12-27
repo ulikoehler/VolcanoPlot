@@ -69,7 +69,9 @@ private:
     /// shared by axes and figure legends.
     struct LegendVecEntry;
     static std::vector<LegendVecEntry>
-    collectVecLegendEntries(const plot::Axes& axes);
+    collectVecLegendEntries(const plot::Axes& axes,
+                            const plot::LegendStyle* lg = nullptr,
+                            bool finalize = true);
     /// forceW > 0 (mpl mode="expand" / 4-tuple bbox_to_anchor): the box
     /// grows to that width.
     void emitLegendBox(VectorCanvas& c,

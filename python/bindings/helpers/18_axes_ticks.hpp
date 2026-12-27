@@ -159,32 +159,15 @@ legendKeyTypes(const py::object& key) {
     if (isSub(vp.attr("AxesImage"))) add(typeid(p::HeatmapPlot));
     return out;
 }
-/// Map a legend_handler instance to the native handler function:
-/// built-in handler params translate to LegendHandle field overrides
-/// (numpoints → points; patch-style handlers → Square marker).
-inline std::function<std::vector<plot::LegendHandle>(const plot::IPlot&)>
-legendHandlerFn(const py::object& h) {
-    int pts = -1;      // -1 → keep the plot's own points
-    int marker = -1;   // -1 → keep the plot's own marker
-    if (py::isinstance<PyHandlerNpoints>(h)) {
-        int n = h.cast<const PyHandlerNpoints&>().numpoints;
-        // mpl None → legend.numpoints, which the native collector
-        // already applies — leave points untouched in that case.
-        if (n >= 0) pts = n;
-    }
-    if (py::isinstance<PyHandlerPatch>(h) ||
-        py::isinstance<PyHandlerStepPatch>(h) ||
-        py::isinstance<PyHandlerPolyCollection>(h))
-        marker = int(plot::LegendMarker::Square);
-    return [pts, marker](const plot::IPlot& p) {
-        auto es = p.legendEntries();
-        for (auto& e : es) {
-            if (pts != -1) e.points = pts;
-            if (marker >= 0) e.marker = plot::LegendMarker(marker);
-        }
-        return es;
-    };
-}
+/// mpl handler_map key resolution: Python artist-class key → native
+/// plot typeids. MRO-matched so subclassed artist classes resolve too.
+/// (legendHandlerFn / legendHandleFromSpec live in 30_legend_handlers.hpp
+/// — forward-declared here for applyLegendKwargs.)
+inline std::function<std::vector<plot::LegendHandle>(
+    const plot::IPlot&, const plot::Axes&)>
+legendHandlerFn(const py::object& h, std::weak_ptr<PyFigure> owner);
+inline std::optional<plot::LegendHandle>
+legendHandleFromSpec(const py::object& item);
 /// mpl Legend._default_handler_map — lazily seeded so the handler
 /// classes (bound in the legend_handler submodule) exist by first use.
 inline py::dict& legendDefaultHandlerMap() {
@@ -219,7 +202,8 @@ inline py::dict& legendDefaultHandlerMap() {
 /// set for both ax.legend and fig.legend. `inheritFc`/`inheritEc` are
 /// the colors mpl's facecolor='inherit' resolves to (axes/figure patch).
 inline void applyLegendKwargs(plot::LegendStyle& ls, const py::dict& kw,
-                              plot::Color inheritFc, plot::Color inheritEc) {
+                              plot::Color inheritFc, plot::Color inheritEc,
+                              std::weak_ptr<PyFigure> owner = {}) {
     auto get = [&](const char* k) -> py::object {
         return kw.contains(k) ? py::reinterpret_borrow<py::object>(kw[k])
                               : py::none();
@@ -273,13 +257,19 @@ inline void applyLegendKwargs(plot::LegendStyle& ls, const py::dict& kw,
         ls.anchorSpace = s == "figure" ? plot::CoordSystem::Figure
                                        : plot::CoordSystem::Axes;
     }
-    // handles=: snapshot each artist's legend entries.
+    // handles=: snapshot each artist's legend entries; dict specs
+    // build handles directly (custom handle factory).
     if (auto v = get("handles"); !v.is_none()) {
         std::vector<plot::LegendHandle> hs;
-        for (auto h : v.cast<py::sequence>())
-            if (auto* p = mappableFrom(h.cast<py::object>()))
+        for (auto h : v.cast<py::sequence>()) {
+            auto item = py::reinterpret_borrow<py::object>(h);
+            if (auto* p = mappableFrom(item)) {
                 for (auto& e : p->legendEntries())
                     hs.push_back(std::move(e));
+            } else if (auto spec = legendHandleFromSpec(item)) {
+                hs.push_back(std::move(*spec));
+            }
+        }
         ls.explicitHandles = std::move(hs);
     }
     // labels=: applied positionally over the collected handles.
@@ -295,7 +285,7 @@ inline void applyLegendKwargs(plot::LegendStyle& ls, const py::dict& kw,
         for (auto [k, h] : d) {
             auto key = py::reinterpret_borrow<py::object>(k);
             auto hv = py::reinterpret_borrow<py::object>(h);
-            auto fn = legendHandlerFn(hv);
+            auto fn = legendHandlerFn(hv, owner);
             for (auto t : legendKeyTypes(key))
                 ls.handlerMap[t] = fn;
         }

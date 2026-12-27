@@ -20,6 +20,7 @@
 #include "Style.hpp"
 
 namespace volcano::plot {
+class Axes;
 /// Legend configuration.
 struct LegendStyle {
     bool visible = false;
@@ -108,11 +109,11 @@ struct LegendStyle {
     Point2D dragOffset{0.0f, 0.0f};
     /// mpl `handler_map`: per-plot-type handlers producing legend
     /// handles. Keyed on `typeid(plot)`; a handler receives the IPlot
-    /// and returns one or more handles (a plot may expand to several
-    /// entries, e.g. errorbar → line + caps). Plots with no handler and
-    /// no label are skipped.
+    /// and its owning Axes and returns one or more handles (a plot may
+    /// expand to several entries, e.g. errorbar → line + caps). Plots
+    /// with no handler and no label are skipped.
     std::unordered_map<std::type_index,
-        std::function<std::vector<LegendHandle>(const IPlot&)>>
+        std::function<std::vector<LegendHandle>(const IPlot&, const Axes&)>>
         handlerMap;
 };
 
