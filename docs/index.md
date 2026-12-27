@@ -47,6 +47,8 @@ fig.savefig("out.png")
 - Python bindings with numpy/pandas/datetime/categorical ingestion
 
 See [Gallery](gallery.md) for side-by-side matplotlib comparisons,
-[Microfeatures](MICROFEATURES.md) for the per-feature parity checklist, and
+[Microfeatures](MICROFEATURES.md) for the per-feature parity checklist,
 [Performance](PERFORMANCE.md) for a measured guide to when VolcanoPlot is
-faster or slower than stock matplotlib (Agg vs. mpl-backend vs. native API).
+faster or slower than stock matplotlib (Agg vs. mpl-backend vs. native API),
+[API Reference](api.md) for the Doxygen-generated C++ docs, and
+[Matplotlib Migration](MIGRATION.md) for porting matplotlib code.

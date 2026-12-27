@@ -1,0 +1,52 @@
+# Doxyfile — VolcanoPlot C++ API reference
+#
+# Generates HTML API docs from include/volcano/ into build/api_docs/html.
+# Regenerate via `python3 scripts/build_docs.py` (copies the result into
+# site/api/) or directly: `doxygen Doxyfile`.
+
+PROJECT_NAME           = "VolcanoPlot"
+PROJECT_BRIEF          = "Vulkan-accelerated matplotlib-compatible plotting for C++23"
+OUTPUT_DIRECTORY       = build/api_docs
+INPUT                  = include/volcano
+RECURSIVE              = YES
+FILE_PATTERNS          = *.hpp *.h
+EXTENSION_MAPPING      = hpp=C++ h=C++
+
+EXTRACT_ALL            = NO
+EXTRACT_PRIVATE        = NO
+EXTRACT_STATIC         = NO
+EXTRACT_LOCAL_CLASSES  = YES
+EXTRACT_ANON_NSPACES   = NO
+
+QUIET                  = YES
+WARNINGS               = YES
+WARN_IF_UNDOCUMENTED   = NO
+WARN_IF_DOC_ERROR      = YES
+WARN_NO_PARAMDOC       = NO
+
+GENERATE_HTML          = YES
+HTML_OUTPUT            = html
+GENERATE_LATEX         = NO
+GENERATE_XML           = NO
+GENERATE_TREEVIEW      = YES
+SEARCHENGINE           = YES
+HTML_COLORSTYLE        = AUTO
+
+# Graphviz/dot is optional; keep docs buildable without it.
+HAVE_DOT               = NO
+CLASS_DIAGRAMS         = NO
+COLLABORATION_GRAPH    = NO
+GROUP_GRAPHS           = NO
+INCLUDE_GRAPH          = NO
+INCLUDED_BY_GRAPH      = NO
+CALL_GRAPH             = NO
+CALLER_GRAPH           = NO
+DOT_IMAGE_FORMAT       = png
+
+OPTIMIZE_OUTPUT_FOR_C = NO
+BUILTIN_STL_SUPPORT    = YES
+CPP_CLI_SUPPORT        = NO
+
+ALIASES                = "sideeffect=\\par <b>Side effects:</b>"
+
+PREDEFINED             = __cpp_lib_three_way_comparison=1
