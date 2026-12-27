@@ -110,3 +110,18 @@ the staging round-trip — use device-resident buffers or
 `set_backend("cpu")` there. These numbers are hardware-dependent;
 `gpu_available()` plus a quick timing loop is the reliable check on
 new hardware.
+
+### `depol_fit` benchmark (amdgpu APU, 60 pts/curve, mixed models, end-to-end incl. staging)
+
+| curves | GPU | CPU (same algorithm) | speedup |
+|---|---|---|---|
+| 100 | 240 ms | 302 ms | 1.3× |
+| 500 | 194 ms | 1213 ms | 6.3× |
+| 2000 | 756 ms | 5217 ms | 6.9× |
+
+GPU wins clearly from ~500 curves on this hardware; below that the
+single-dispatch latency floor dominates. Note the CPU column is the
+serial `cpu::lmFitDepol` reference — a multicore `ProcessPool` shrinks
+the margin roughly by core count, but `scipy.optimize.least_squares`
+per-curve overhead is far heavier than the C++ LM loop, so GPU should
+still win at NoxecoLog's thousands-of-curves scale.
