@@ -23,6 +23,7 @@ endif()
 # Optional codec/format dependencies.
 find_package(JPEG QUIET)
 find_package(ZLIB QUIET)
+find_package(Threads REQUIRED)
 
 set(_defs)
 set(_pub_defs)
@@ -60,7 +61,7 @@ endif()
 volcano_add_component(volcano_encode
     SOURCES ${VOLCANO_ENCODE_SOURCES}
     PUBLIC_LINK volcano_core
-    PRIVATE_LINK ${_priv_link}
+    PRIVATE_LINK ${_priv_link} Threads::Threads
     PUBLIC_INC include/volcano/encode
     PUBLIC_DEFS ${_pub_defs}
     PRIVATE_DEFS ${_defs}

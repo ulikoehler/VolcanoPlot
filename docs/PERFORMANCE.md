@@ -411,6 +411,13 @@ Measured on this machine (RX 7800 XT; see `bench_encode`):
   the encoder stage was ~14 ms/figure of a ~16 ms savefig floor).
   Override per-process with `VOLCANO_PNG_LEVEL=0..9` or per-call via
   `SaveOptions::compressionLevel`.
+- **Striped parallel deflate** — `CpuPngEncoder` splits large images
+  (≥256 KiB filtered) into row stripes, filters + deflates each on a
+  worker thread, and emits one IDAT per stripe (a valid single zlib
+  stream: per-stripe raw deflate blocks joined by `Z_SYNC_FLUSH`,
+  `Z_FINISH` on the last). ~8× faster than single-threaded libpng on
+  a 12.5 MP frame in local measurement. `VOLCANO_PNG_THREADS=1`
+  disables it (or `N` to cap stripe count).
 - **`Renderer::savefigAsync`** — runs the CPU encode + file write on a
   worker thread while the next figure renders. In the 50-figure bench
   (`multi_50x`) this took the native stack to ~6 ms/figure. The file is
