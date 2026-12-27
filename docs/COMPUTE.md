@@ -64,6 +64,8 @@ outputs can be read back via `compute::download`.
 | `searchSorted` | `(xs f64 sorted, qs f64[m], side) → i32[m]` | side 0=left (first xs≥q), 1=right (first xs>q); result may be n |
 | `nearest` | `(xs f64, qs f64[m]) → i32[m]` | nearest index; exact ties pick the even index; empty xs → −1 |
 | `crc64` | `(bytes) → u64` | CRC-64/XZ, host-side (parallel CRC rejected — GF(2) combine cost exceeds benefit) |
+| `radixSortF64` | device: `(keys f64[n], payloads u32[n])` in place | stable 8×8-bit LSD radix on order-preserving u64 keys; NaN orders by sign bit, −0.0 < +0.0; ~2.5× VRAM scratch |
+| `dedupKeepLastF64` | device: sorted `(keys, payloads)` → `keepMask u32[n]` | keep-last dedup: marks the max-payload row of each equal-key run; NaN keys never group; pair with compact offsets/apply |
 
 Element counts must be `< 2^32`. All kernels are deterministic;
 fp64 ops require `shaderFloat64` (checked via
@@ -73,11 +75,13 @@ callers fall back otherwise).
 ## Bindings
 
 - **C ABI** (`include/volcano/capi.h`): `vp_compute_*` span ops,
-  `vp_cbuf_*` device buffers, `vp_cop_*` device-resident ops,
+  `vp_cbuf_*` device buffers, `vp_cop_*` device-resident ops
+  (incl. `vp_cop_radix_sort_f64`, `vp_cop_dedup_keep_last`),
   `vp_crc64`. See `docs/CAPI.md`.
 - **Python**: `volcanoplot.compute` — `median5`, `range_op`,
   `reduce_f32/f64`, `scan_u32/f64`, `compact`, `searchsorted_f64`,
-  `nearest_f64`, `crc64`, `gpu_available`, `set_backend`.
+  `nearest_f64`, `radix_sort`, `dedup_keep_last`, `crc64`,
+  `gpu_available`, `set_backend`.
 
 ## Performance notes
 

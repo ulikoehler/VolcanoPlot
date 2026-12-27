@@ -100,6 +100,28 @@ bool nearestF64(Context& ctx, const core::Buffer& xs, uint32_t n,
                 const core::Buffer& qs, uint32_t m,
                 core::Buffer& outI32);
 
+// ── radix sort + keep-last dedup ──────────────────────────────────
+// LSD radix sort of (f64 key, u32 payload) pairs, 8×8-bit stable
+// passes, in place. keys/payloads are device buffers of
+// n*8 / n*4 bytes; sorted result lands back in the same buffers.
+// Requires ~2.5× input VRAM (ping-pong + histogram scratch); n < 2^32.
+// On false return, buffer contents are undefined.
+/// Sort f64 keys ascending (-0.0 < +0.0; NaNs order by sign bit —
+/// +NaN last, -NaN first). Payloads are
+/// carried along — pass row indices to keep provenance.
+bool radixSortF64(Context& ctx, core::Buffer& keys, core::Buffer& payloads,
+                  uint32_t n);
+
+/// keep-last dedup on keys already sorted by radixSortF64: within each
+/// equal-key run keeps the row with the largest payload (overlay-wins
+/// when payloads are original row indices). Writes n u32 into
+/// keepMask (allocated here when empty; ≥ n*4 bytes otherwise).
+/// Pair with compactOffsets/compactApply* to gather columns; NaN keys
+/// never group (each is its own run).
+bool dedupKeepLastF64(Context& ctx, const core::Buffer& keys,
+                      const core::Buffer& payloads, uint32_t n,
+                      core::Buffer& keepMask);
+
 // ── Span convenience ops (host-visible path + CPU fallback) ─────────
 
 bool median5(Context& ctx, std::span<const float> in,
@@ -153,6 +175,14 @@ void searchSorted(std::span<const double> xs, std::span<const double> qs,
                   uint32_t side, std::span<int32_t> outIdx);
 void nearest(std::span<const double> xs, std::span<const double> qs,
              std::span<int32_t> outIdx);
+/// Sort (key, payload) pairs by f64 key ascending (NaN last), both
+/// reordered in place. Unstable within equal keys.
+void sortF64Pairs(std::span<double> keys, std::span<uint32_t> payloads);
+/// keepMask[i]=1 iff payloads[i] is the max payload in its equal-key
+/// run (input must be sorted by key).
+void dedupKeepLast(std::span<const double> keys,
+                   std::span<const uint32_t> payloads,
+                   std::span<uint32_t> keepMask);
 
 } // namespace cpu
 

@@ -172,6 +172,54 @@ void nearest(std::span<const double> xs, std::span<const double> qs,
     }
 }
 
+namespace {
+
+/// Order-preserving u64 key for an f64 — identical transform to the
+/// GLSL f64ToOrderU64 kernel (NaN sorts last).
+inline uint64_t orderKey(double d) {
+    uint64_t u;
+    std::memcpy(&u, &d, 8);
+    return (u >> 63) ? ~u : (u | 0x8000000000000000ull);
+}
+
+} // namespace
+
+void sortF64Pairs(std::span<double> keys, std::span<uint32_t> payloads) {
+    const size_t n = payloads.size();
+    std::vector<uint32_t> idx(n);
+    for (uint32_t i = 0; i < n; ++i) idx[i] = i;
+    std::sort(idx.begin(), idx.end(), [&](uint32_t a, uint32_t b) {
+        uint64_t ka = orderKey(keys[a]), kb = orderKey(keys[b]);
+        return ka < kb || (ka == kb && a < b);
+    });
+    std::vector<double> sk(n);
+    std::vector<uint32_t> sp(n);
+    for (size_t i = 0; i < n; ++i) {
+        sk[i] = keys[idx[i]];
+        sp[i] = payloads[idx[i]];
+    }
+    for (size_t i = 0; i < n; ++i) { keys[i] = sk[i]; payloads[i] = sp[i]; }
+}
+
+void dedupKeepLast(std::span<const double> keys,
+                   std::span<const uint32_t> payloads,
+                   std::span<uint32_t> keepMask) {
+    const size_t n = keys.size();
+    for (size_t i = 0; i < n; ++i) keepMask[i] = 0;
+    size_t i = 0;
+    while (i < n) {
+        size_t j = i + 1;
+        uint32_t bestPay = payloads[i];
+        size_t bestIdx = i;
+        while (j < n && keys[j] == keys[i]) {
+            if (payloads[j] > bestPay) { bestPay = payloads[j]; bestIdx = j; }
+            ++j;
+        }
+        keepMask[bestIdx] = 1;
+        i = j;
+    }
+}
+
 } // namespace volcano::compute::cpu
 
 namespace volcano::compute {

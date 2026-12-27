@@ -723,4 +723,32 @@ vp_result vp_cop_nearest_f64(vp_context* ctx, vp_cbuf* xs, size_t n,
                       VP_ERR_BACKEND);
 }
 
+vp_result vp_cop_radix_sort_f64(vp_context* ctx, vp_cbuf* keys,
+                                vp_cbuf* payloads, size_t n) {
+    if (!ctx || !keys || !payloads || n == 0 || n > UINT32_MAX)
+        return VP_ERR_INVALID_ARG;
+    compute::Context* c = nullptr;
+    if (vp_result rc = needGpu(ctx, c); rc != VP_OK) return rc;
+    return compute::radixSortF64(*c, keys->buf, payloads->buf,
+                                 uint32_t(n))
+               ? VP_OK
+               : fail(ctx, "radix sort failed (fp64 unsupported?)",
+                      VP_ERR_BACKEND);
+}
+
+vp_result vp_cop_dedup_keep_last(vp_context* ctx, vp_cbuf* keys,
+                                 vp_cbuf* payloads, size_t n,
+                                 vp_cbuf* keep_mask) {
+    if (!ctx || !keys || !payloads || !keep_mask || n == 0 ||
+        n > UINT32_MAX)
+        return VP_ERR_INVALID_ARG;
+    compute::Context* c = nullptr;
+    if (vp_result rc = needGpu(ctx, c); rc != VP_OK) return rc;
+    return compute::dedupKeepLastF64(*c, keys->buf, payloads->buf,
+                                     uint32_t(n), keep_mask->buf)
+               ? VP_OK
+               : fail(ctx, "dedup kernel failed (fp64 unsupported?)",
+                      VP_ERR_BACKEND);
+}
+
 } // extern "C"

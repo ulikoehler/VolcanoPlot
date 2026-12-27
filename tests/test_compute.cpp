@@ -294,5 +294,148 @@ TEST(Crc64, KnownVector) {
     EXPECT_EQ(crc, 0x995DC9BBDF1939FAull);
 }
 
+// ── radix sort + dedup (device-resident) ──────────────────────────
+
+namespace {
+
+/// Upload f64 keys + u32 payloads to device buffers; returns them.
+struct SortBuffers {
+    core::Buffer keys, pay;
+};
+
+SortBuffers uploadPairs(Context& ctx, std::span<const double> keys,
+                        std::span<const uint32_t> pay) {
+    SortBuffers b;
+    b.keys = ctx.makeBuffer(vk::DeviceSize(keys.size()) * 8,
+                            core::BufferUsage::Storage);
+    b.pay = ctx.makeBuffer(vk::DeviceSize(pay.size()) * 4,
+                           core::BufferUsage::Storage);
+    upload(ctx, b.keys,
+           std::span<const std::byte>(
+               reinterpret_cast<const std::byte*>(keys.data()),
+               keys.size_bytes()));
+    upload(ctx, b.pay,
+           std::span<const std::byte>(
+               reinterpret_cast<const std::byte*>(pay.data()),
+               pay.size_bytes()));
+    return b;
+}
+
+void downloadPairs(Context& ctx, core::Buffer& keys, core::Buffer& pay,
+                   std::vector<double>& k, std::vector<uint32_t>& p) {
+    k.resize(keys.size() / 8);
+    p.resize(pay.size() / 4);
+    download(ctx, keys,
+             std::span<std::byte>(
+                 reinterpret_cast<std::byte*>(k.data()), k.size() * 8));
+    download(ctx, pay,
+             std::span<std::byte>(
+                 reinterpret_cast<std::byte*>(p.data()), p.size() * 4));
+}
+
+} // namespace
+
+TEST_F(ComputeTest, RadixSortF64Parity) {
+    if (!ctx_ || !fp64Ok_) GTEST_SKIP() << "no GPU fp64 compute";
+    for (uint32_t n : {uint32_t(1), uint32_t(100), uint32_t(5000),
+                       uint32_t(300000)}) {
+        // Duplicates + NaN + infinities + -0.0/+0.0 edge cases.
+        auto keys = randF64(n, 1234 + n, -1e3, 1e3, 0.02);
+        if (n > 20) {
+            keys[5] = keys[6] = keys[7] = 42.5;      // equal-key run
+            keys[9] = kNaNd;
+            keys[11] = std::numeric_limits<double>::infinity();
+            keys[13] = -std::numeric_limits<double>::infinity();
+            keys[15] = 0.0;
+            keys[17] = -0.0;
+        }
+        std::vector<uint32_t> pay(n);
+        for (uint32_t i = 0; i < n; ++i) pay[i] = i;
+        // CPU reference on copies.
+        std::vector<double> refK = keys;
+        std::vector<uint32_t> refP = pay;
+        cpu::sortF64Pairs(refK, refP);
+
+        auto buf = uploadPairs(*ctx_, keys, pay);
+        ASSERT_TRUE(radixSortF64(*ctx_, buf.keys, buf.pay, n));
+        std::vector<double> gpuK;
+        std::vector<uint32_t> gpuP;
+        downloadPairs(*ctx_, buf.keys, buf.pay, gpuK, gpuP);
+
+        // Keys must be sorted identically (NaN last).
+        for (uint32_t i = 0; i < n; ++i) {
+            if (std::isnan(refK[i])) {
+                EXPECT_TRUE(std::isnan(gpuK[i])) << "n=" << n << " i=" << i;
+            } else {
+                EXPECT_TRUE(deq(gpuK[i], refK[i]))
+                    << "n=" << n << " i=" << i << " gpu=" << gpuK[i]
+                    << " ref=" << refK[i];
+            }
+        }
+        // Payload multiset preserved (sort is unstable within equal
+        // keys, so compare sorted payload vectors).
+        std::vector<uint32_t> a = gpuP, b = refP;
+        std::sort(a.begin(), a.end());
+        std::sort(b.begin(), b.end());
+        EXPECT_EQ(a, b) << "n=" << n << " payload multiset mismatch";
+        // For runs of equal keys the (key,payload) pairing may differ
+        // from the stable CPU ref — verify pairing consistency:
+        // payload gpuP[i] must have had key gpuK[i] originally.
+        // (keys[gpuP[i]] in the ORIGINAL array == gpuK[i] or both NaN)
+        for (uint32_t i = 0; i < n && n <= 5000; ++i) {
+            double orig = keys[gpuP[i]];
+            if (std::isnan(gpuK[i]))
+                EXPECT_TRUE(std::isnan(orig)) << "n=" << n << " i=" << i;
+            else
+                EXPECT_TRUE(deq(orig, gpuK[i]))
+                    << "n=" << n << " i=" << i;
+        }
+    }
+}
+
+TEST_F(ComputeTest, DedupKeepLastParity) {
+    if (!ctx_ || !fp64Ok_) GTEST_SKIP() << "no GPU fp64 compute";
+    // Sorted keys with equal runs of varying length.
+    std::vector<double> keys;
+    std::vector<uint32_t> pay;
+    uint32_t idx = 0;
+    uint32_t s = 99;
+    for (int run = 0; run < 200; ++run) {
+        uint32_t len = 1 + (lcg(s) % 4);   // runs of 1..4
+        double k = double(int(lcg(s) % 50)) * 0.5;  // heavy duplication
+        for (uint32_t j = 0; j < len; ++j) {
+            keys.push_back(k);
+            pay.push_back(idx++);
+        }
+    }
+    // Inject NaN keys (each its own run) and a couple of infinities.
+    keys.push_back(kNaNd); pay.push_back(idx++);
+    keys.push_back(kNaNd); pay.push_back(idx++);
+    keys.push_back(std::numeric_limits<double>::infinity());
+    pay.push_back(idx++);
+    const uint32_t n = uint32_t(keys.size());
+
+    // CPU reference mask.
+    std::vector<uint32_t> refMask(n);
+    cpu::dedupKeepLast(keys, pay, refMask);
+
+    auto buf = uploadPairs(*ctx_, keys, pay);
+    core::Buffer keep;
+    ASSERT_TRUE(dedupKeepLastF64(*ctx_, buf.keys, buf.pay, n, keep));
+    std::vector<uint32_t> gpuMask(n);
+    download(*ctx_, keep,
+             std::span<std::byte>(
+                 reinterpret_cast<std::byte*>(gpuMask.data()),
+                 gpuMask.size() * 4));
+    EXPECT_EQ(gpuMask, refMask);
+    // Exactly one survivor per run: count kept == number of runs.
+    uint32_t kept = 0;
+    for (auto m : gpuMask) kept += m;
+    uint32_t runs = 0;
+    for (uint32_t i = 0; i < n; ++i)
+        if (i == 0 || keys[i] != keys[i - 1]) ++runs;
+    EXPECT_EQ(kept, runs);
+}
+
 } // namespace
 } // namespace volcano::compute

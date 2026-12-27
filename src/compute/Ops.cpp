@@ -548,4 +548,106 @@ bool nearest(Context& ctx, std::span<const double> xs,
         [&] { cpu::nearest(xs, qs, outIdx.first(m)); });
 }
 
+// ── radix sort + keep-last dedup ──────────────────────────────────
+
+namespace {
+
+/// Workgroup tile for the radix passes: 256 threads x 8 items = 2048
+/// consecutive elements per workgroup (matches the GLSL tiling).
+constexpr uint32_t kRadixItems = 8;
+constexpr uint32_t kRadixChunk = 256 * kRadixItems;
+
+uint32_t radixBlocks(uint32_t n) {
+    return (n + kRadixChunk - 1) / kRadixChunk;
+}
+
+/// 8-pass LSD radix sort of uvec2 keys + u32 payloads, in place.
+/// Stable within equal keys. Returns false on kernel/dispatch failure.
+bool devRadixSortPairs(Context& ctx, core::Buffer& keys,
+                       core::Buffer& vals, uint32_t n) {
+    const uint32_t nb = radixBlocks(n);
+    const Kernel* kh = ctx.kernel("rxh", kernels::radixHistU64, 2, 16);
+    const Kernel* ks = ctx.kernel("rxs", kernels::radixScatterU64, 6, 16);
+    if (!kh || !ks) return false;
+    core::Buffer kB = makeBuffer(ctx, vk::DeviceSize(n) * 8);
+    core::Buffer vB = makeBuffer(ctx, vk::DeviceSize(n) * 4);
+    const vk::DeviceSize hbytes = vk::DeviceSize(nb) * 256 * 4;
+    core::Buffer hist = makeBuffer(ctx, hbytes);
+    core::Buffer offs = makeBuffer(ctx, hbytes);
+    core::Buffer* sk = &keys;
+    core::Buffer* sv = &vals;
+    core::Buffer* dk = &kB;
+    core::Buffer* dv = &vB;
+    struct { uint32_t n, pass, p0, p1; } pc{n, 0, 0, 0};
+    for (uint32_t pass = 0; pass < 8; ++pass) {
+        pc.pass = pass;
+        if (!ctx.dispatch(*kh, {sk->handle(), hist.handle()}, &pc, 16, nb))
+            return false;
+        // Flat inclusive scan of hist[nb][256] -> offs; scatter uses
+        // offs - hist as the exclusive bucket base.
+        if (!devScanU32(ctx, hist, offs, nb * 256u)) return false;
+        if (!ctx.dispatch(*ks,
+                {sk->handle(), sv->handle(), dk->handle(),
+                 dv->handle(), offs.handle(), hist.handle()},
+                &pc, 16, nb))
+            return false;
+        std::swap(sk, dk);
+        std::swap(sv, dv);
+    }
+    // 8 passes land the result back in the caller's buffers.
+    return true;
+}
+
+} // namespace
+
+bool radixSortF64(Context& ctx, core::Buffer& keys, core::Buffer& payloads,
+                  uint32_t n) {
+    if (n == 0) return true;
+    if (!gpuReady(ctx)) return false;
+    const Kernel* kf = ctx.kernel("f2o", kernels::f64ToOrderU64, 2, 16);
+    const Kernel* ko = ctx.kernel("o2f", kernels::orderU64ToF64, 2, 16);
+    if (!kf || !ko) return false;
+    core::Buffer ku = makeBuffer(ctx, vk::DeviceSize(n) * 8);
+    struct { uint32_t n, p0, p1, p2; } pc{n, 0, 0, 0};
+    if (!ctx.dispatch(*kf, {keys.handle(), ku.handle()}, &pc, 16,
+                      groups1D(n)))
+        return false;
+    if (!devRadixSortPairs(ctx, ku, payloads, n)) return false;
+    return ctx.dispatch(*ko, {ku.handle(), keys.handle()}, &pc, 16,
+                        groups1D(n));
+}
+
+bool dedupKeepLastF64(Context& ctx, const core::Buffer& keys,
+                      const core::Buffer& payloads, uint32_t n,
+                      core::Buffer& keepMask) {
+    if (n == 0) return true;
+    if (!gpuReady(ctx)) return false;
+    const Kernel* kf = ctx.kernel("drf", kernels::dedupRunFlags, 2, 16);
+    const Kernel* kc = ctx.kernel("drc", kernels::dedupClear, 1, 16);
+    const Kernel* ka = ctx.kernel("dra", kernels::dedupArgmax, 3, 16);
+    const Kernel* kk = ctx.kernel("drk", kernels::dedupKeep, 4, 16);
+    if (!kf || !kc || !ka || !kk) return false;
+    if (keepMask.handle() == VK_NULL_HANDLE)
+        keepMask = makeBuffer(ctx, vk::DeviceSize(n) * 4);
+    core::Buffer flags = makeBuffer(ctx, vk::DeviceSize(n) * 4);
+    core::Buffer runIds = makeBuffer(ctx, vk::DeviceSize(n) * 4);
+    core::Buffer maxPay = makeBuffer(ctx, vk::DeviceSize(n) * 4);
+    struct { uint32_t n, p0, p1, p2; } pc{n, 0, 0, 0};
+    if (!ctx.dispatch(*kf, {keys.handle(), flags.handle()}, &pc, 16,
+                      groups1D(n)))
+        return false;
+    // runIds = inclusive scan of flags; kernels index runIds-1.
+    if (!devScanU32(ctx, flags, runIds, n)) return false;
+    if (!ctx.dispatch(*kc, {maxPay.handle()}, &pc, 16, groups1D(n)))
+        return false;
+    if (!ctx.dispatch(*ka,
+            {runIds.handle(), payloads.handle(), maxPay.handle()},
+            &pc, 16, groups1D(n)))
+        return false;
+    return ctx.dispatch(*kk,
+        {runIds.handle(), payloads.handle(), maxPay.handle(),
+         keepMask.handle()},
+        &pc, 16, groups1D(n));
+}
+
 } // namespace volcano::compute

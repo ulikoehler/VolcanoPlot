@@ -21,5 +21,13 @@ extern const char* compactApplyF32;
 extern const char* compactApplyF64;
 extern const char* searchSortedF64;
 extern const char* nearestF64;
+extern const char* radixHistU64;
+extern const char* radixScatterU64;
+extern const char* f64ToOrderU64;
+extern const char* orderU64ToF64;
+extern const char* dedupRunFlags;
+extern const char* dedupClear;
+extern const char* dedupArgmax;
+extern const char* dedupKeep;
 
 } // namespace volcano::compute::kernels

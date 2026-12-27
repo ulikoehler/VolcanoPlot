@@ -536,4 +536,199 @@ void main() {
 }
 )GLSL";
 
+// ── radix sort (u64 keys as uvec2, u32 payloads) ──────────────────
+// Sort keys are order-preserving u64 values packed as uvec2
+// (x=low32, y=high32) so no 64-bit int GLSL types are needed.
+// Tiling: each workgroup owns 2048 consecutive elements
+// (256 threads x 8 items); hist row = workgroup.
+
+const char* radixHistU64 = R"GLSL(
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) readonly buffer Keys { uvec2 v[]; } keys;
+layout(set = 0, binding = 1) writeonly buffer Hist { uint v[]; } hist;
+layout(push_constant) uniform PC { uint n; uint pass; uint pad0; uint pad1; } pc;
+shared uint sh[256];
+void main() {
+    uint lid = gl_LocalInvocationIndex;
+    uint wid = gl_WorkGroupID.x;
+    uint base = wid * 2048u;
+    sh[lid] = 0u;
+    barrier();
+    for (uint k = 0u; k < 8u; ++k) {
+        uint i = base + lid + k * 256u;
+        if (i >= pc.n) continue;
+        uvec2 key = keys.v[i];
+        uint word = (pc.pass < 4u) ? key.x : key.y;
+        uint d = (word >> ((pc.pass & 3u) * 8u)) & 255u;
+        atomicAdd(sh[d], 1u);
+    }
+    barrier();
+    // Digit-major layout hist[digit * nb + wg]: the flat scan then
+    // yields bucket bases ordered by (digit, wg) — required for a
+    // globally stable pass.
+    uint nb = (pc.n + 2047u) / 2048u;
+    hist.v[lid * nb + wid] = sh[lid];
+}
+)GLSL";
+
+// Stable scatter: LSD radix requires each pass to preserve incoming
+// order within equal digits. Per workgroup we compute, for every
+// element, its rank among same-digit elements earlier in the tile
+// (rc = per-row-per-digit counts, rk = row digits for the rank scan),
+// then pos = globalBucketBase + rowsBefore + rankInRow.
+const char* radixScatterU64 = R"GLSL(
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) readonly buffer Keys { uvec2 v[]; } keys;
+layout(set = 0, binding = 1) readonly buffer Vals { uint v[]; } vals;
+layout(set = 0, binding = 2) writeonly buffer DstKeys { uvec2 v[]; } dk;
+layout(set = 0, binding = 3) writeonly buffer DstVals { uint v[]; } dv;
+layout(set = 0, binding = 4) readonly buffer Offs { uint v[]; } offs;
+layout(set = 0, binding = 5) readonly buffer Hist { uint v[]; } hist;
+layout(push_constant) uniform PC { uint n; uint pass; uint pad0; uint pad1; } pc;
+shared uint rc[2048];   // rc[row*256 + digit]
+shared uint rk[256];    // digits of current row
+void main() {
+    uint lid = gl_LocalInvocationIndex;
+    uint wid = gl_WorkGroupID.x;
+    uint base = wid * 2048u;
+    for (uint t = 0u; t < 8u; ++t) rc[lid + t * 256u] = 0u;
+    barrier();
+    for (uint k = 0u; k < 8u; ++k) {
+        uint i = base + lid + k * 256u;
+        if (i < pc.n) {
+            uvec2 key = keys.v[i];
+            uint word = (pc.pass < 4u) ? key.x : key.y;
+            uint d = (word >> ((pc.pass & 3u) * 8u)) & 255u;
+            atomicAdd(rc[k * 256u + d], 1u);
+        }
+    }
+    barrier();
+    for (uint k = 0u; k < 8u; ++k) {
+        uint i = base + lid + k * 256u;
+        uint d = 0xFFFFFFFFu;
+        uvec2 key = uvec2(0u);
+        if (i < pc.n) {
+            key = keys.v[i];
+            uint word = (pc.pass < 4u) ? key.x : key.y;
+            d = (word >> ((pc.pass & 3u) * 8u)) & 255u;
+        }
+        rk[lid] = d;
+        barrier();
+        uint rank = 0u;
+        for (uint q = 0u; q < lid; ++q)
+            rank += (rk[q] == d) ? 1u : 0u;
+        if (d != 0xFFFFFFFFu) {
+            uint rowsBefore = 0u;
+            for (uint c = 0u; c < k; ++c)
+                rowsBefore += rc[c * 256u + d];
+            // Digit-major hist/offs: bucket (d, wid) base =
+            // offs[d*nb+wid] - hist[d*nb+wid] (exclusive). pos adds
+            // the within-workgroup tile-order rank for stability.
+            uint nb = (pc.n + 2047u) / 2048u;
+            uint pos = offs.v[d * nb + wid] - hist.v[d * nb + wid]
+                     + rowsBefore + rank;
+            dk.v[pos] = key;
+            dv.v[pos] = vals.v[i];
+        }
+        barrier();
+    }
+}
+)GLSL";
+
+// f64 -> order-preserving uvec2 (sign flip / complement transform).
+const char* f64ToOrderU64 = R"GLSL(
+#version 450
+#extension GL_ARB_gpu_shader_fp64 : require
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) readonly buffer Src { double v[]; } src;
+layout(set = 0, binding = 1) writeonly buffer Dst { uvec2 v[]; } dst;
+layout(push_constant) uniform PC { uint n; uint pad0; uint pad1; uint pad2; } pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) return;
+    uvec2 b = unpackDouble2x32(src.v[i]);
+    if ((b.y >> 31) != 0u) { b.x = ~b.x; b.y = ~b.y; }
+    else                    { b.y ^= 0x80000000u; }
+    dst.v[i] = b;
+}
+)GLSL";
+
+// Inverse of f64ToOrderU64.
+const char* orderU64ToF64 = R"GLSL(
+#version 450
+#extension GL_ARB_gpu_shader_fp64 : require
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) readonly buffer Src { uvec2 v[]; } src;
+layout(set = 0, binding = 1) writeonly buffer Dst { double v[]; } dst;
+layout(push_constant) uniform PC { uint n; uint pad0; uint pad1; uint pad2; } pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) return;
+    uvec2 b = src.v[i];
+    if ((b.y >> 31) != 0u) { b.y ^= 0x80000000u; }
+    else                    { b.x = ~b.x; b.y = ~b.y; }
+    dst.v[i] = packDouble2x32(b);
+}
+)GLSL";
+
+// ── keep-last dedup on sorted keys ─────────────────────────────────
+// flags[i] = 1 at each run start (i==0 or key differs from i-1).
+const char* dedupRunFlags = R"GLSL(
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) readonly buffer Keys { double v[]; } keys;
+layout(set = 0, binding = 1) writeonly buffer Flags { uint v[]; } flags;
+layout(push_constant) uniform PC { uint n; uint pad0; uint pad1; uint pad2; } pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) return;
+    flags.v[i] = (i == 0u || keys.v[i] != keys.v[i - 1u]) ? 1u : 0u;
+}
+)GLSL";
+
+const char* dedupClear = R"GLSL(
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) writeonly buffer V { uint v[]; } v;
+layout(push_constant) uniform PC { uint n; uint pad0; uint pad1; uint pad2; } pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i < pc.n) v.v[i] = 0u;
+}
+)GLSL";
+
+// maxPay[runId[i]] = max(payload) within the run (atomicMax).
+const char* dedupArgmax = R"GLSL(
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) readonly buffer RunIds { uint v[]; } runIds;
+layout(set = 0, binding = 1) readonly buffer Vals { uint v[]; } vals;
+layout(set = 0, binding = 2) buffer MaxPay { uint v[]; } maxPay;
+layout(push_constant) uniform PC { uint n; uint pad0; uint pad1; uint pad2; } pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) return;
+    atomicMax(maxPay.v[runIds.v[i] - 1u], vals.v[i]);
+}
+)GLSL";
+
+// keep[i] = 1 iff vals[i] is the run's max payload (unique: payloads
+// are distinct row indices, so exactly one survivor per run).
+const char* dedupKeep = R"GLSL(
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) readonly buffer RunIds { uint v[]; } runIds;
+layout(set = 0, binding = 1) readonly buffer Vals { uint v[]; } vals;
+layout(set = 0, binding = 2) readonly buffer MaxPay { uint v[]; } maxPay;
+layout(set = 0, binding = 3) writeonly buffer Keep { uint v[]; } keep;
+layout(push_constant) uniform PC { uint n; uint pad0; uint pad1; uint pad2; } pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) return;
+    keep.v[i] = (vals.v[i] == maxPay.v[runIds.v[i] - 1u]) ? 1u : 0u;
+}
+)GLSL";
+
 } // namespace volcano::compute::kernels

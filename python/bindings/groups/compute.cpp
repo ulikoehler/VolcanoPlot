@@ -227,6 +227,92 @@ void register_compute(py::module_& m) {
     }, py::arg("xs"), py::arg("qs"),
     "Index of nearest xs element per query (-1 when xs empty).");
 
+    c.def("radix_sort", [](py::array_t<double> keys,
+                           py::array_t<uint32_t> pay) {
+        auto k = asArray1D(keys, "keys");
+        auto p = asArray1D(pay, "pay");
+        const size_t n = k.size();
+        if (p.size() != n)
+            throw py::value_error("keys and pay must have equal length");
+        py::array_t<double> ok(n);
+        py::array_t<uint32_t> op(n);
+        std::memcpy(ok.mutable_data(), k.data(), n * sizeof(double));
+        std::memcpy(op.mutable_data(), p.data(), n * sizeof(uint32_t));
+        auto* cc = ctx();
+        bool done = false;
+        if (cc && cc->valid() &&
+            cc->backend() != Backend::Cpu) {
+            try {
+                auto kb = cc->makeBuffer(vk::DeviceSize(n) * 8);
+                auto pb = cc->makeBuffer(vk::DeviceSize(n) * 4);
+                volcano::compute::upload(
+                    *cc, kb,
+                    std::span<const std::byte>(
+                        reinterpret_cast<const std::byte*>(k.data()),
+                        n * 8));
+                volcano::compute::upload(
+                    *cc, pb,
+                    std::span<const std::byte>(
+                        reinterpret_cast<const std::byte*>(p.data()),
+                        n * 4));
+                if (volcano::compute::radixSortF64(
+                        *cc, kb, pb, uint32_t(n))) {
+                    volcano::compute::download(
+                        *cc, kb,
+                        std::span<std::byte>(
+                            reinterpret_cast<std::byte*>(
+                                ok.mutable_data()),
+                            n * 8));
+                    volcano::compute::download(
+                        *cc, pb,
+                        std::span<std::byte>(
+                            reinterpret_cast<std::byte*>(
+                                op.mutable_data()),
+                            n * 4));
+                    done = true;
+                }
+            } catch (...) { done = false; }
+        }
+        if (!done) {
+            std::vector<double> vk(ok.mutable_data(),
+                                   ok.mutable_data() + n);
+            std::vector<uint32_t> vp(op.mutable_data(),
+                                     op.mutable_data() + n);
+            volcano::compute::cpu::sortF64Pairs(vk, vp);
+            std::memcpy(ok.mutable_data(), vk.data(),
+                        n * sizeof(double));
+            std::memcpy(op.mutable_data(), vp.data(),
+                        n * sizeof(uint32_t));
+        }
+        return py::make_tuple(ok, op);
+    }, py::arg("keys"), py::arg("pay"),
+    "Stable LSD radix sort of (f64 keys, u32 payloads) pairs. "
+    "NaN sorts last; -0.0 < +0.0. Returns (sorted_keys, sorted_pay).");
+
+    c.def("dedup_keep_last", [](py::array_t<double> keys,
+                                py::array_t<uint32_t> pay) {
+        auto k = asArray1D(keys, "keys");
+        auto p = asArray1D(pay, "pay");
+        const size_t n = k.size();
+        if (p.size() != n)
+            throw py::value_error("keys and pay must have equal length");
+        // CPU path: reuse sortF64Pairs order then dedupKeepLast.
+        std::vector<double> vk(k.data(), k.data() + n);
+        std::vector<uint32_t> vp(p.data(), p.data() + n);
+        volcano::compute::cpu::sortF64Pairs(vk, vp);
+        std::vector<uint32_t> mask(n);
+        volcano::compute::cpu::dedupKeepLast(
+            std::span<const double>(vk.data(), n),
+            std::span<const uint32_t>(vp.data(), n),
+            std::span<uint32_t>(mask.data(), n));
+        py::array_t<uint32_t> out(n);
+        std::memcpy(out.mutable_data(), mask.data(),
+                    n * sizeof(uint32_t));
+        return out;
+    }, py::arg("keys"), py::arg("pay"),
+    "Keep-last dedup mask (u32, 1=keep) for (keys, payload=row-index) "
+    "pairs; sorts internally. Survivors = pay[mask != 0].");
+
     c.def("crc64", [](py::bytes b) {
         char* buf = nullptr;
         Py_ssize_t len = 0;

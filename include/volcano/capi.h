@@ -200,6 +200,17 @@ vp_result vp_cop_searchsorted_f64(vp_context* ctx, vp_cbuf* xs,
                                   int side, vp_cbuf* out_idx);
 vp_result vp_cop_nearest_f64(vp_context* ctx, vp_cbuf* xs, size_t n,
                              vp_cbuf* qs, size_t m, vp_cbuf* out_idx);
+/// In-place stable LSD radix sort of (f64 key, u32 payload) pairs.
+/// keys must hold n doubles, payloads n uint32s; both ≥ n*elem bytes.
+vp_result vp_cop_radix_sort_f64(vp_context* ctx, vp_cbuf* keys,
+                                vp_cbuf* payloads, size_t n);
+/// Keep-last dedup on radix-sorted keys: keep_mask[i]=1 marks the last
+/// element of each equal-key run (the row with the max u32 payload).
+/// Writes n u32 into keep_mask (≥ n*4 bytes). Pair with
+/// vp_cop_compact_offsets/apply to gather surviving columns.
+vp_result vp_cop_dedup_keep_last(vp_context* ctx, vp_cbuf* keys,
+                                 vp_cbuf* payloads, size_t n,
+                                 vp_cbuf* keep_mask);
 
 #ifdef __cplusplus
 }
