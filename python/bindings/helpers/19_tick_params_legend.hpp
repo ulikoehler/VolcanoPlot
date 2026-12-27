@@ -135,6 +135,144 @@ inline bool savefigDispatch(const std::shared_ptr<PyFigure>& f,
         "savefig fname must be a str, os.PathLike or binary file-like "
         "object");
 }
+/// Parse flexible variant specs: a path string / PathLike / dict, or a
+/// sequence of those. Dict keys: path|fname, format, scale, width, height,
+/// filter, quality, compression_level, backend, metadata.
+inline std::vector<encode::SaveVariant> parseVariantSpecs(
+        const py::object& variantsObj) {
+    static const std::map<std::string, encode::ImageFormat> fmts = {
+        {"png", encode::ImageFormat::Png},
+        {"webp", encode::ImageFormat::Webp},
+        {"bmp", encode::ImageFormat::Bmp},
+        {"raw", encode::ImageFormat::Raw},
+        {"rgba", encode::ImageFormat::Raw},
+        {"jpg", encode::ImageFormat::Jpeg},
+        {"jpeg", encode::ImageFormat::Jpeg},
+        {"tif", encode::ImageFormat::Tiff},
+        {"tiff", encode::ImageFormat::Tiff},
+        {"pdf", encode::ImageFormat::Pdf},
+        {"svg", encode::ImageFormat::Svg},
+        {"svgz", encode::ImageFormat::Svg},
+        {"eps", encode::ImageFormat::Eps},
+        {"ps", encode::ImageFormat::Eps},
+        {"pgf", encode::ImageFormat::Pgf},
+    };
+    auto pathOf = [](const py::object& o) -> std::filesystem::path {
+        if (py::isinstance<py::str>(o))
+            return o.cast<std::string>();
+        if (py::hasattr(o, "__fspath__")) {
+            py::object sp = o.attr("__fspath__")();
+            if (!py::isinstance<py::str>(sp))
+                throw py::type_error("variant path __fspath__() must return str");
+            return sp.cast<std::string>();
+        }
+        throw py::type_error("variant path must be a string or PathLike");
+    };
+    auto parseOne = [&](const py::object& item) -> encode::SaveVariant {
+        encode::SaveVariant v;
+        if (py::isinstance<py::str>(item) ||
+            py::hasattr(item, "__fspath__")) {
+            v.path = pathOf(item);
+            return v;
+        }
+        if (!py::isinstance<py::dict>(item))
+            throw py::type_error(
+                "variant must be a path string, PathLike, or dict");
+        auto d = py::reinterpret_borrow<py::dict>(item);
+        auto has = [&](const char* k) { return d.contains(k); };
+        py::object pathObj = py::none();
+        if (has("path")) pathObj = d["path"].cast<py::object>();
+        else if (has("fname")) pathObj = d["fname"].cast<py::object>();
+        if (pathObj.is_none())
+            throw py::value_error("variant dict requires 'path' (or 'fname')");
+        v.path = pathOf(pathObj);
+        if (has("format")) {
+            std::string f = d["format"].cast<std::string>();
+            for (char& c : f)
+                c = char(std::tolower(static_cast<unsigned char>(c)));
+            auto it = fmts.find(f);
+            if (it == fmts.end())
+                throw py::value_error(
+                    std::format("unknown variant format '{}'", f));
+            v.format = it->second;
+        }
+        if (has("scale")) v.scale = d["scale"].cast<float>();
+        if (has("width")) v.width = d["width"].cast<uint32_t>();
+        if (has("height")) v.height = d["height"].cast<uint32_t>();
+        if (has("filter")) {
+            auto f = encode::resizeFilterFromString(
+                d["filter"].cast<std::string>());
+            if (!f)
+                throw py::value_error(std::format(
+                    "unknown resize filter '{}'",
+                    d["filter"].cast<std::string>()));
+            v.filter = *f;
+        }
+        if (has("quality")) v.quality = d["quality"].cast<int>();
+        if (has("compression_level"))
+            v.compressionLevel = d["compression_level"].cast<int>();
+        else if (has("compressionLevel"))
+            v.compressionLevel = d["compressionLevel"].cast<int>();
+        if (has("backend")) {
+            auto b = encode::variantBackendFromString(
+                d["backend"].cast<std::string>());
+            if (!b)
+                throw py::value_error(std::format(
+                    "unknown variant backend '{}'",
+                    d["backend"].cast<std::string>()));
+            v.backend = *b;
+        }
+        if (has("metadata")) {
+            for (auto kv : py::reinterpret_borrow<py::dict>(d["metadata"]))
+                v.metadata[kv.first.cast<std::string>()] =
+                    py::str(kv.second).cast<std::string>();
+        }
+        for (auto kv : d) {
+            std::string k = kv.first.cast<std::string>();
+            if (k == "path" || k == "fname" || k == "format" ||
+                k == "scale" || k == "width" || k == "height" ||
+                k == "filter" || k == "quality" ||
+                k == "compression_level" || k == "compressionLevel" ||
+                k == "backend" || k == "metadata")
+                continue;
+            throw py::type_error(
+                std::format("unexpected variant key '{}'", k));
+        }
+        return v;
+    };
+    std::vector<encode::SaveVariant> out;
+    if (py::isinstance<py::str>(variantsObj) ||
+        py::isinstance<py::dict>(variantsObj) ||
+        py::hasattr(variantsObj, "__fspath__")) {
+        out.push_back(parseOne(variantsObj));
+    } else if (py::isinstance<py::sequence>(variantsObj)) {
+        for (auto item : py::cast<py::sequence>(variantsObj))
+            out.push_back(parseOne(item.cast<py::object>()));
+    } else {
+        throw py::type_error(
+            "variants must be a path, dict, or sequence of those");
+    }
+    return out;
+}
+
+inline py::list variantResultsToList(
+        const std::vector<encode::VariantResult>& results) {
+    py::list out;
+    for (const auto& r : results) {
+        py::dict d;
+        d["path"] = r.path.string();
+        d["ok"] = r.success;
+        d["width"] = r.width;
+        d["height"] = r.height;
+        d["bytes"] = r.bytes;
+        d["used_gpu"] = r.usedGpu;
+        if (r.error.empty()) d["error"] = py::none();
+        else d["error"] = r.error;
+        out.append(std::move(d));
+    }
+    return out;
+}
+
 /// mpl cycler(): build a Cycler from keyword sequences —
 /// cycler(color=['r','b'], lw=[1,2]) is the outer product, mpl-style.
 inline plot::Cycler makeCycler(const py::args& args, const py::kwargs& kw) {

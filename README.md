@@ -158,6 +158,42 @@ python3 scripts/bench_matrix.py report   # table + benchmark_report.md
 See `docs/PERFORMANCE.md` for the methodology (warm-up/`_init` handling,
 steady-state metric).
 
+## Multi-variant export
+
+`Figure.savefig_variants` renders a figure **once**, prepares one master
+image (tight crop / dpi / padding), and encodes every requested variant —
+PNG, JPEG (incl. small previews), WebP — from that single framebuffer.
+Compute shaders do the separable resize, PNG filtering, JPEG DCT/entropy
+coding, and WebP YUV conversion where profitable; CPU encoders are the
+fallback.
+
+```python
+import volcanoplot as vp
+
+fig = vp.figure(figsize=(20, 10), dpi=250)
+...
+fig.savefig_variants([
+    {"path": "plot.png"},                                       # PNG master
+    {"path": "plot.jpg", "quality": 85},                        # full JPEG
+    {"path": "preview.jpg", "scale": 0.125, "quality": 80,
+     "filter": "lanczos"},                                      # preview JPEG
+    {"path": "plot.webp", "quality": 90},
+], dpi=250, metadata={"Title": "Plot"})
+```
+
+Variants are flexible: accept path strings or dicts with `format`
+override, `scale` or `width`/`height`, `filter`
+(`nearest|box|bilinear|hamming|bicubic|lanczos`), `quality`,
+`compression_level`, `backend` (`auto|cpu|gpu`), and per-variant
+`metadata`. Returns a list of result dicts (`path`, `ok`, `width`,
+`height`, `bytes`, `used_gpu`, `error`). Tune the Auto policy with
+`VOLCANO_VARIANT_GPU=0` or `VOLCANO_VARIANT_GPU_MIN_PIXELS=<px>`.
+
+Measured on AMD Radeon RX 7800 XT (20×10in @250dpi, PNG+JPEG+preview):
+CPU ≈ 1018 ms → GPU ≈ 579 ms (~1.8×); the compute JPEG matches the CPU
+encoder within JPEG tolerance (MAE ≈ 0.01). Reproduce with
+`scripts/bench_variants.py`.
+
 ## Build
 
 ```bash

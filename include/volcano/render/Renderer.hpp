@@ -15,6 +15,7 @@
 
 #include <volcano/plot/Plot.hpp>
 #include <volcano/encode/ImageEncoder.hpp>
+#include <volcano/encode/VariantEncoder.hpp>
 
 #include <future>
 
@@ -99,6 +100,26 @@ public:
     [[nodiscard]] std::future<bool> savefigAsync(
         plot::Figure& figure, const std::filesystem::path& path,
         const encode::SaveOptions& options = {});
+
+    /// Single-render multi-variant export: renders once, applies the
+    /// shared tight/dpi/pad master preparation once, then produces every
+    /// requested variant (format, scale/size, filter, quality, backend).
+    /// GPU-eligible variants use compute-shader resize + encoding from a
+    /// single master upload; CPU variants and fallbacks use the CPU path.
+    [[nodiscard]] std::vector<encode::VariantResult> savefigVariants(
+        plot::Figure& figure,
+        std::span<const encode::SaveVariant> variants,
+        const encode::SaveOptions& baseOptions = {});
+
+    /// Async variant of savefigVariants. CPU-only variant sets encode on
+    /// a worker thread; GPU-using sets run synchronously on the caller
+    /// (the renderer's Vulkan queue is not thread-safe) and return a
+    /// ready future.
+    [[nodiscard]] std::future<std::vector<encode::VariantResult>>
+    savefigVariantsAsync(
+        plot::Figure& figure,
+        std::span<const encode::SaveVariant> variants,
+        const encode::SaveOptions& baseOptions = {});
 
     [[nodiscard]] backend::IBackend& backend() noexcept { return backend_; }
     /// GPU services of the active backend (factories + shared renderers).
@@ -202,6 +223,10 @@ private:
     std::map<encode::ImageFormat, std::unique_ptr<encode::IImageEncoder>>
         gpuEncs_;
     std::set<encode::ImageFormat> gpuEncTried_;
+#if !defined(VOLCANO_WEB) && defined(VOLCANO_GPU_ENCODE)
+    /// Cached compute-shader variant pipeline (resize + JPEG/PNG/WebP).
+    std::unique_ptr<encode::GpuVariantEncoder> variantEncoder_;
+#endif
 
     /// Draw axis labels, tick labels, and title for one axes.
     void drawText(Cmd& cmd, const plot::Axes& axes,

@@ -2,8 +2,10 @@
 #include "volcano/encode/ImageEncoder.hpp"
 #include "volcano/encode/ExtraEncoders.hpp"
 #include "volcano/encode/PngEncoder.hpp"
+#include "volcano/encode/VariantEncoder.hpp"
 #include "volcano/encode/WebpEncoder.hpp"
 #ifdef VOLCANO_GPU_ENCODE
+#include "volcano/encode/GpuComputeJpegEncoder.hpp"
 #include "volcano/encode/GpuPngEncoder.hpp"
 #include "volcano/encode/GpuYuvEncoder.hpp"
 #endif
@@ -56,7 +58,8 @@ std::unique_ptr<IImageEncoder> createGpuEncoder(ImageFormat fmt,
         return std::make_unique<GpuPngEncoder>(device, queue, pool, allocator);
     }
     if (fmt == ImageFormat::Jpeg) {
-        return std::make_unique<GpuJpegEncoder>(device, queue, pool, allocator);
+        return std::make_unique<GpuComputeJpegEncoder>(device, queue, pool,
+                                                       allocator);
     }
     if (fmt == ImageFormat::Webp) {
         return std::make_unique<GpuWebpEncoder>(device, queue, pool, allocator);
@@ -157,21 +160,12 @@ Padded pad(std::vector<uint8_t> px, uint32_t w, uint32_t h,
 
 } // namespace
 
-bool saveImage(std::span<const uint8_t> rgba, uint32_t width, uint32_t height,
-               const std::filesystem::path& path, const SaveOptions& opts,
-               IImageEncoder* override) {
-    ImageFormat fmt = ImageFormat::Png;
-    if (opts.format) {
-        fmt = *opts.format;
-    } else {
-        auto inferred = formatFromPath(path);
-        if (!inferred) return false;
-        fmt = *inferred;
-    }
-    auto cpuEnc = createCpuEncoder(fmt);
-    IImageEncoder* enc =
-        (override && override->format() == fmt) ? override : cpuEnc.get();
-    if (!enc) return false; // e.g. Pgf — no encoder
+PreparedImage prepareImage(std::span<const uint8_t> rgba, uint32_t width,
+                           uint32_t height, const SaveOptions& opts) {
+    PreparedImage out;
+    if (width == 0 || height == 0 ||
+        rgba.size() < size_t(width) * height * 4)
+        return out;
 
     std::vector<uint8_t> px(rgba.begin(), rgba.end());
     uint32_t w = width, h = height;
@@ -202,12 +196,37 @@ bool saveImage(std::span<const uint8_t> rgba, uint32_t width, uint32_t height,
         px = std::move(p.px); w = p.w; h = p.h;
     }
 
+    out.rgba = std::move(px);
+    out.width = w;
+    out.height = h;
+    return out;
+}
+
+bool saveImage(std::span<const uint8_t> rgba, uint32_t width, uint32_t height,
+               const std::filesystem::path& path, const SaveOptions& opts,
+               IImageEncoder* override) {
+    ImageFormat fmt = ImageFormat::Png;
+    if (opts.format) {
+        fmt = *opts.format;
+    } else {
+        auto inferred = formatFromPath(path);
+        if (!inferred) return false;
+        fmt = *inferred;
+    }
+    auto cpuEnc = createCpuEncoder(fmt);
+    IImageEncoder* enc =
+        (override && override->format() == fmt) ? override : cpuEnc.get();
+    if (!enc) return false; // e.g. Pgf — no encoder
+
+    PreparedImage master = prepareImage(rgba, width, height, opts);
+    if (master.rgba.empty()) return false;
+
     enc->setMetadata(opts.metadata);
     enc->setQuality(opts.quality);
     if (opts.compressionLevel >= 0)
         enc->setCompressionLevel(opts.compressionLevel);
     enc->setDpi(opts.dpi);
-    return enc->encodeToFile(px, w, h, path);
+    return enc->encodeToFile(master.rgba, master.width, master.height, path);
 }
 
 } // namespace volcano::encode

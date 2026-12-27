@@ -166,14 +166,21 @@ std::vector<uint8_t> GpuPngEncoder::filterScanlines(std::span<const uint8_t> rgb
     if (rgba.size() < size_t(w) * h * 4) return {};
 
     const size_t inSize = size_t(w) * h * 4;
-    const size_t outSize = size_t(h) * (w + 1) * 4; // per row: hdr uint + w px
-
     core::BufferDesc inDesc{};
     inDesc.size = inSize;
     inDesc.usage = core::BufferUsage::Storage;
     inDesc.hostVisible = true;
     core::Buffer inBuf(allocator_, inDesc);
     std::memcpy(inBuf.mappedData(), rgba.data(), inSize);
+    return filterScanlinesFromBuffer(inBuf.handle(), w, h);
+}
+
+std::vector<uint8_t> GpuPngEncoder::filterScanlinesFromBuffer(
+    vk::Buffer rgbaBuffer, uint32_t w, uint32_t h) {
+    if (!impl_ || !impl_->ready || w == 0 || h == 0) return {};
+
+    const size_t inSize = size_t(w) * h * 4;
+    const size_t outSize = size_t(h) * (w + 1) * 4; // per row: hdr uint + w px
 
     core::BufferDesc outDesc{};
     outDesc.size = outSize;
@@ -187,7 +194,7 @@ std::vector<uint8_t> GpuPngEncoder::filterScanlines(std::span<const uint8_t> rgb
     core::DescriptorPool descPool(device_, {ps}, 1);
     vk::DescriptorSet set = descPool.allocate(impl_->descLayout.get());
     vk::DescriptorBufferInfo inInfo{}, outInfo{};
-    inInfo.setBuffer(inBuf.handle()).setOffset(0).setRange(inSize);
+    inInfo.setBuffer(rgbaBuffer).setOffset(0).setRange(inSize);
     outInfo.setBuffer(outBuf.handle()).setOffset(0).setRange(outSize);
     vk::WriteDescriptorSet writes[2];
     writes[0].setDstSet(set).setDstBinding(0)
@@ -200,6 +207,12 @@ std::vector<uint8_t> GpuPngEncoder::filterScanlines(std::span<const uint8_t> rgb
 
     {
         core::OneTimeCommands cmd(device_, pool_, queue_);
+        // Ensure a previous resize submit's shader writes are visible.
+        vk::MemoryBarrier mb{vk::AccessFlagBits::eShaderWrite,
+                             vk::AccessFlagBits::eShaderRead};
+        cmd.handle().pipelineBarrier(
+            vk::PipelineStageFlagBits::eComputeShader,
+            vk::PipelineStageFlagBits::eComputeShader, {}, mb, {}, {});
         cmd.handle().bindPipeline(vk::PipelineBindPoint::eCompute,
                                   impl_->pipeline.get());
         cmd.handle().bindDescriptorSets(vk::PipelineBindPoint::eCompute,
@@ -224,14 +237,13 @@ std::vector<uint8_t> GpuPngEncoder::filterScanlines(std::span<const uint8_t> rgb
     return scan;
 }
 
-EncodeResult GpuPngEncoder::encode(std::span<const uint8_t> rgba,
-                                   uint32_t width, uint32_t height) {
+EncodeResult GpuPngEncoder::encodeScanlines(std::vector<uint8_t> scan,
+                                            uint32_t width, uint32_t height) {
 #ifndef VOLCANO_HAS_ZLIB
-    CpuPngEncoder cpu;
-    return cpu.encode(rgba, width, height);
+    (void)scan; (void)width; (void)height;
+    return {false, {}, "zlib not available"};
 #else
     EncodeResult res;
-    auto scan = filterScanlines(rgba, width, height);
     if (scan.empty()) { res.error = "GPU filter failed"; return res; }
 
     uLongf bound = compressBound(uLong(scan.size()));
@@ -270,6 +282,23 @@ EncodeResult GpuPngEncoder::encode(std::span<const uint8_t> rgba,
     res.success = true;
     return res;
 #endif
+}
+
+EncodeResult GpuPngEncoder::encode(std::span<const uint8_t> rgba,
+                                   uint32_t width, uint32_t height) {
+#ifndef VOLCANO_HAS_ZLIB
+    CpuPngEncoder cpu;
+    return cpu.encode(rgba, width, height);
+#else
+    auto scan = filterScanlines(rgba, width, height);
+    return encodeScanlines(std::move(scan), width, height);
+#endif
+}
+
+EncodeResult GpuPngEncoder::encodeFromBuffer(vk::Buffer rgbaBuffer,
+                                             uint32_t width, uint32_t height) {
+    auto scan = filterScanlinesFromBuffer(rgbaBuffer, width, height);
+    return encodeScanlines(std::move(scan), width, height);
 }
 
 bool GpuPngEncoder::encodeToFile(std::span<const uint8_t> rgba, uint32_t w,

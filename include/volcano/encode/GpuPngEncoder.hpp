@@ -31,6 +31,13 @@ public:
     /// GPU-side filtering too.
     [[nodiscard]] std::vector<uint8_t> filterScanlines(std::span<const uint8_t> rgba,
                                                        uint32_t width, uint32_t height);
+    /// Same, reading from an existing GPU RGBA8 storage buffer (avoids
+    /// re-uploading a resized variant).
+    [[nodiscard]] std::vector<uint8_t> filterScanlinesFromBuffer(
+        vk::Buffer rgbaBuffer, uint32_t width, uint32_t height);
+    /// Encode directly from an existing GPU RGBA8 storage buffer.
+    [[nodiscard]] EncodeResult encodeFromBuffer(vk::Buffer rgbaBuffer,
+                                                uint32_t width, uint32_t height);
 
     /// DPI metadata → PNG pHYs chunk (mpl savefig dpi).
     void setDpi(float dpi) override { dpi_ = dpi; }
@@ -39,6 +46,8 @@ public:
     void setCompressionLevel(int level) override { level_ = level; }
 
 private:
+    [[nodiscard]] EncodeResult encodeScanlines(std::vector<uint8_t> scan,
+                                               uint32_t width, uint32_t height);
     struct Impl;
     std::unique_ptr<Impl> impl_;
     vk::Device device_;

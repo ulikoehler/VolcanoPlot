@@ -249,6 +249,26 @@ inline void pyplot_002(py::module_& m) {
              py::arg("pad_inches") = 0.1f,
              py::arg("facecolor") = py::none(),
              py::arg("edgecolor") = py::none());
+    m.def("savefig_variants",
+             [](const py::object& variants, const py::object& transparent,
+                const py::object& dpi, const py::object& metadata,
+                const py::object& bboxInches, float padInches,
+                const py::object& facecolor, const py::object& edgecolor,
+                const py::kwargs& kw) {
+                 auto f = gcf();
+                 auto specs = parseVariantSpecs(variants);
+                 auto opts = makeSaveOptions(f->fig(), transparent, dpi,
+                                             py::none(), metadata, bboxInches,
+                                             padInches, facecolor, edgecolor,
+                                             kw);
+                 return variantResultsToList(f->savefigVariants(specs, opts));
+             },
+             py::arg("variants"), py::arg("transparent") = py::none(),
+             py::arg("dpi") = py::none(), py::arg("metadata") = py::none(),
+             py::arg("bbox_inches") = py::none(),
+             py::arg("pad_inches") = 0.1f,
+             py::arg("facecolor") = py::none(),
+             py::arg("edgecolor") = py::none());
     m.def("cla", [] {
                  // mpl plt.cla — Axes.cla(): full axes reset.
                  gca().ax->clear();

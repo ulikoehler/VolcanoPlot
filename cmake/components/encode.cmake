@@ -3,6 +3,7 @@
 
 set(VOLCANO_ENCODE_SOURCES
     ${VOLCANO_ROOT}/src/encode/SaveImage.cpp
+    ${VOLCANO_ROOT}/src/encode/VariantEncoder.cpp
     ${VOLCANO_ROOT}/src/encode/ImageDecoder.cpp
     ${VOLCANO_ROOT}/src/encode/PngEncoder.cpp
     ${VOLCANO_ROOT}/src/encode/WebpEncoder.cpp
@@ -13,7 +14,9 @@ set(VOLCANO_ENCODE_SOURCES
 if(VOLCANO_GPU_ENCODE)
     list(APPEND VOLCANO_ENCODE_SOURCES
         ${VOLCANO_ROOT}/src/encode/GpuPngEncoder.cpp
+        ${VOLCANO_ROOT}/src/encode/GpuComputeJpegEncoder.cpp
         ${VOLCANO_ROOT}/src/encode/GpuYuvEncoders.cpp
+        ${VOLCANO_ROOT}/src/encode/GpuVariantEncoder.cpp
     )
 endif()
 

@@ -8,6 +8,9 @@
 #ifndef VOLCANO_WEB
 #include <volcano/encode/GpuPngEncoder.hpp>
 #endif
+#if !defined(VOLCANO_WEB) && defined(VOLCANO_GPU_ENCODE)
+#include <volcano/encode/GpuVariantEncoder.hpp>
+#endif
 #include <volcano/encode/MovieWriter.hpp>
 #include <volcano/plot/Animation.hpp>
 #include <volcano/plot/Colormap.hpp>
@@ -2956,6 +2959,96 @@ std::future<bool> Renderer::savefigAsync(
     return std::async(std::launch::async,
         [px = std::move(pixels), w, h, path, o]() mutable {
             return encode::saveImage(px, w, h, path, o, nullptr);
+        });
+}
+
+std::vector<encode::VariantResult> Renderer::savefigVariants(
+    plot::Figure& figure, std::span<const encode::SaveVariant> variants,
+    const encode::SaveOptions& options) {
+    encode::SaveOptions base = options;
+    base.canvasDpi = figure.style().dpi;
+    // Keep the savefig PNG compression default (level 3, env overridable);
+    // encoders ignore irrelevant fields for other formats.
+    base = resolveSaveOpts(base, encode::ImageFormat::Png);
+
+    uint32_t w = 0, h = 0;
+    auto pixels = savefigPixels(figure, base, w, h);
+    if (pixels.empty()) {
+        std::vector<encode::VariantResult> results;
+        results.reserve(variants.size());
+        for (const auto& v : variants) {
+            encode::VariantResult r;
+            r.path = v.path;
+            r.error = "render failed";
+            results.push_back(std::move(r));
+        }
+        return results;
+    }
+
+#if !defined(VOLCANO_WEB) && defined(VOLCANO_GPU_ENCODE)
+    if (!variantEncoder_) {
+        try {
+            auto& vgpu = vkGpu(gpu());
+            variantEncoder_ = std::make_unique<encode::GpuVariantEncoder>(
+                vgpu.device(), vgpu.graphicsQueue(), vgpu.graphicsPool(),
+                vgpu.allocator());
+        } catch (const std::exception&) {
+            variantEncoder_.reset(); // CPU fallback
+        }
+    }
+    return encode::saveImageVariants(pixels, w, h, variants, base,
+                                     variantEncoder_.get());
+#else
+    return encode::saveImageVariants(pixels, w, h, variants, base);
+#endif
+}
+
+std::future<std::vector<encode::VariantResult>>
+Renderer::savefigVariantsAsync(
+    plot::Figure& figure, std::span<const encode::SaveVariant> variants,
+    const encode::SaveOptions& options) {
+    bool anyGpu = false;
+#if !defined(VOLCANO_WEB) && defined(VOLCANO_GPU_ENCODE)
+    for (const auto& v : variants) {
+        if (v.backend != encode::VariantBackend::Cpu) {
+            anyGpu = true;
+            break;
+        }
+    }
+#endif
+    if (anyGpu) {
+        // GPU encoding uses the renderer's Vulkan queue, which is not
+        // thread-safe — run the whole variant set on the caller thread.
+        auto results = savefigVariants(figure, variants, options);
+        std::promise<std::vector<encode::VariantResult>> p;
+        p.set_value(std::move(results));
+        return p.get_future();
+    }
+
+    encode::SaveOptions base = options;
+    base.canvasDpi = figure.style().dpi;
+    base = resolveSaveOpts(base, encode::ImageFormat::Png);
+    uint32_t w = 0, h = 0;
+    auto pixels = savefigPixels(figure, base, w, h);
+    std::vector<encode::SaveVariant> vvec(variants.begin(), variants.end());
+    if (pixels.empty()) {
+        std::vector<encode::VariantResult> results;
+        results.reserve(vvec.size());
+        for (const auto& v : vvec) {
+            encode::VariantResult r;
+            r.path = v.path;
+            r.error = "render failed";
+            results.push_back(std::move(r));
+        }
+        std::promise<std::vector<encode::VariantResult>> p;
+        p.set_value(std::move(results));
+        return p.get_future();
+    }
+    return std::async(
+        std::launch::async,
+        [px = std::move(pixels), w, h, vvec = std::move(vvec),
+         base]() mutable {
+            return encode::saveImageVariants(px, w, h, vvec, base);
         });
 }
 
