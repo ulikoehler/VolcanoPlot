@@ -39,6 +39,69 @@ std::pair<float, float> ErrorbarPlot::yerrBounds(size_t i) const {
     return {y_[i] - lower, y_[i] + upper};
 }
 
+std::vector<LegendHandle> ErrorbarPlot::legendEntries() const {
+    if (cfg_.label.empty()) return {};
+    LegendHandle h{cfg_.label, cfg_.color, LegendMarker::Line};
+    h.lineWidthPt = cfg_.lineWidth;
+
+    const bool hasYerr = !cfg_.yerr.empty() || !cfg_.yerrLower.empty() ||
+                         !cfg_.yerrUpper.empty();
+    const bool hasXerr = !cfg_.xerr.empty() || !cfg_.xerrLower.empty() ||
+                         !cfg_.xerrUpper.empty();
+
+    // mpl HandlerErrorbar._create_artists order: error-bar line(s),
+    // cap lines, data line, point marker — all inside one handle cell.
+    // Ops use normalized cell coords (LegendHandleOp); the error-bar
+    // extent mirrors mpl's 0.5*fontsize half-size ≈ ±0.36 of the cell.
+    auto seg = [](float x0, float y0, float x1, float y1, float wpt,
+                  Color c) {
+        LegendHandleOp o;
+        o.kind = LegendOpKind::LineSeg;
+        o.x0 = x0; o.y0 = y0; o.x1 = x1; o.y1 = y1;
+        o.widthPt = wpt;
+        o.color = c;
+        return o;
+    };
+    // mpl capsize is in points; the cell is ~handleHeight*fontsize
+    // tall, so a fixed fraction scaled mildly by capsize approximates
+    // the real cap width without font metrics at this layer.
+    const float capHalf =
+        std::clamp(cfg_.capSize > 0.0f ? cfg_.capSize * 0.04f : 0.10f,
+                   0.05f, 0.25f);
+    constexpr float errLo = 0.14f, errHi = 0.86f;
+    if (hasYerr) {
+        h.ops.push_back(seg(0.5f, errLo, 0.5f, errHi,
+                            cfg_.errorbarWidth, cfg_.errorbarColor));
+        if (cfg_.drawCaps) {
+            h.ops.push_back(seg(0.5f - capHalf, errLo, 0.5f + capHalf, errLo,
+                                cfg_.errorbarWidth, cfg_.errorbarColor));
+            h.ops.push_back(seg(0.5f - capHalf, errHi, 0.5f + capHalf, errHi,
+                                cfg_.errorbarWidth, cfg_.errorbarColor));
+        }
+    }
+    if (hasXerr) {
+        h.ops.push_back(seg(errLo, 0.5f, errHi, 0.5f,
+                            cfg_.errorbarWidth, cfg_.errorbarColor));
+        if (cfg_.drawCaps) {
+            h.ops.push_back(seg(errLo, 0.5f - capHalf, errLo, 0.5f + capHalf,
+                                cfg_.errorbarWidth, cfg_.errorbarColor));
+            h.ops.push_back(seg(errHi, 0.5f - capHalf, errHi, 0.5f + capHalf,
+                                cfg_.errorbarWidth, cfg_.errorbarColor));
+        }
+    }
+    if (cfg_.drawLine)
+        h.ops.push_back(seg(0.0f, 0.5f, 1.0f, 0.5f, cfg_.lineWidth,
+                            cfg_.color));
+    if (cfg_.drawMarker) {
+        LegendHandleOp o;
+        o.kind = LegendOpKind::Disc;
+        o.x0 = 0.5f; o.y0 = 0.5f; o.size = 0.20f;
+        o.color = cfg_.markerColor;
+        h.ops.push_back(o);
+    }
+    return {h};
+}
+
 void ErrorbarPlot::buildErrorSegments() {
     errorSegments_.clear();
     capYPoints_.clear();

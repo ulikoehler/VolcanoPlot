@@ -63,7 +63,10 @@ public:
                                   Viewport& v) const override;
     [[nodiscard]] std::string label() const override { return cfg_.label; }
     [[nodiscard]] Color legendColor() const override { return cfg_.color; }
-    [[nodiscard]] LegendMarker legendMarker() const override { return LegendMarker::Circle; }
+    [[nodiscard]] LegendMarker legendMarker() const override { return LegendMarker::Line; }
+    /// mpl HandlerErrorbar: one handle cell carrying the error-bar
+    /// line(s) + cap ticks + data line + point marker as custom ops.
+    [[nodiscard]] std::vector<LegendHandle> legendEntries() const override;
     [[nodiscard]] bool canEmitVector() const override { return true; }
     void emitVector(render::VectorCanvas& c, const Axes& axes,
                     Rect2D rect) override;

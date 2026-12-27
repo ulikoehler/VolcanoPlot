@@ -552,3 +552,47 @@ TEST(FigureLegend, CollectsAllAxesEntries) {
     EXPECT_GT(bblue.y0, 200u);
     EXPECT_NEAR((rb.x0 + rb.x1) / 2.0, (bblue.x0 + bblue.x1) / 2.0, 80.0);
 }
+
+// ─── custom handle ops (mpl HandlerBase artists) ──────────────────────────
+
+TEST(LegendCustomOps, OpsReplaceBuiltInHandle) {
+    LFig cf;
+    cf.axes->legend().location = "upper left";
+    // A handle cell filled by a wide horizontal bar — impossible for
+    // the built-in Square/Line/Circle handles to produce.
+    LegendHandle h{"ops", Color::red(), LegendMarker::Square};
+    LegendHandleOp bar;
+    bar.kind = LegendOpKind::FilledRect;
+    bar.x0 = 0.0f; bar.y0 = 0.25f; bar.x1 = 1.0f; bar.y1 = 0.75f;
+    h.ops = {bar};   // alpha-0 color → inherits the handle color (red)
+    cf.axes->legend().explicitHandles = std::vector<LegendHandle>{h};
+    auto img = cf.render();
+
+    // The bar spans the full handle width (~2*fontsize px) over half
+    // the handle height — far more red than a square marker produces.
+    EXPECT_GT(img.countColor(kRed, 40), 100u)
+        << "custom ops handle should paint a wide bar";
+}
+
+TEST(LegendCustomOps, MultipleOpsCompose) {
+    LFig cf;
+    cf.axes->legend().location = "upper left";
+    LegendHandle h{"ops", Color::black(), LegendMarker::Square};
+    LegendHandleOp tick;
+    tick.kind = LegendOpKind::LineSeg;
+    tick.x0 = 0.5f; tick.y0 = 0.1f; tick.x1 = 0.5f; tick.y1 = 0.9f;
+    tick.widthPt = 3.0f;
+    tick.color = Color::green();
+    LegendHandleOp base;
+    base.kind = LegendOpKind::LineSeg;
+    base.x0 = 0.0f; base.y0 = 0.5f; base.x1 = 1.0f; base.y1 = 0.5f;
+    base.widthPt = 3.0f;
+    base.color = Color::blue();
+    h.ops = {tick, base};
+    cf.axes->legend().explicitHandles = std::vector<LegendHandle>{h};
+    auto img = cf.render();
+
+    // Both op colors must appear — a '+'-shaped handle.
+    EXPECT_GT(img.countColor(kGreen, 40), 10u);
+    EXPECT_GT(img.countColor(kBlue, 40), 10u);
+}

@@ -319,6 +319,9 @@ private:
         /// LegendHandle::markerShape — mpl marker shape for the handle
         /// markers (None → generic discs).
         plot::MarkerStyle markerShape = plot::MarkerStyle::None;
+        /// LegendHandle::ops — custom handle drawing ops (empty → the
+        /// built-in marker/points handle applies).
+        std::vector<plot::LegendHandleOp> ops;
     };
     /// Measured legend layout (mpl VPacker/HPacker packing).
     struct LegendLayout {

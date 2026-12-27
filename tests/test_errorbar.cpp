@@ -293,3 +293,68 @@ TEST(ErrorbarRegression, MarkersOnlyNoLineNoErrors) {
     size_t redCount = img.countColor(Pixel::red(), 60);
     EXPECT_GT(redCount, 10u) << "Should have at least 3 markers";
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Legend handle (mpl HandlerErrorbar custom ops)
+// ═══════════════════════════════════════════════════════════════════════════
+
+TEST(ErrorbarLegend, HandleDrawsErrorBarCapsLineMarker) {
+    // Data parked far outside the pinned viewport — only the legend
+    // handle is visible, so colored pixels isolate the handle ops.
+    ErrorbarFigure cf(256);
+    cf.axes->setViewport({0, 1, 0, 1});
+    cf.axes->legend().location = "upper left";
+    std::vector<float> x = {-10};
+    std::vector<float> y = {-10};
+    ErrorbarConfig cfg;
+    cfg.label = "err";
+    cfg.yerr = {2};
+    cfg.color = Color::fromRgba8(31, 119, 180, 255);   // blue data line
+    cfg.markerColor = Color::fromRgba8(255, 0, 0, 255); // red marker
+    cfg.errorbarColor = Color::fromRgba8(0, 200, 0, 255);// green error bar
+    cfg.drawLine = true;
+    cfg.drawMarker = true;
+    cfg.drawCaps = true;
+    cfg.capSize = 5;
+    cf.axes->addPlot(std::make_unique<ErrorbarPlot>(std::move(x), std::move(y), cfg));
+    auto img = cf.render();
+
+    // mpl HandlerErrorbar: error-bar segment + caps (ecolor), the data
+    // line, and the point marker — all inside one handle cell.
+    size_t green = 0, blue = 0, red = 0;
+    for (uint32_t py = 0; py < 256; ++py)
+        for (uint32_t px = 0; px < 256; ++px) {
+            Pixel p = img.get(px, py);
+            if (p.g > 150 && p.g > p.r + 30 && p.g > p.b + 30) ++green;
+            if (p.b > 150 && p.b > p.r + 30 && p.b > p.g + 30) ++blue;
+            if (p.r > 150 && p.r > p.g + 30 && p.r > p.b + 30) ++red;
+        }
+    EXPECT_GT(green, 15u) << "error-bar + cap ops should paint ecolor";
+    EXPECT_GT(blue, 15u)  << "data-line op should paint line color";
+    EXPECT_GT(red, 10u)   << "marker disc op should paint marker color";
+}
+
+TEST(ErrorbarLegend, NoErrorsFallsBackToPlainLineHandle) {
+    // yerr empty + drawLine → the ops still draw (data line only);
+    // the handle must not crash and must show the line color.
+    ErrorbarFigure cf(256);
+    cf.axes->setViewport({0, 1, 0, 1});
+    cf.axes->legend().location = "upper left";
+    std::vector<float> x = {-10};
+    std::vector<float> y = {-10};
+    ErrorbarConfig cfg;
+    cfg.label = "line";
+    cfg.color = Color::fromRgba8(200, 0, 200, 255);   // magenta
+    cfg.drawLine = true;
+    cfg.drawMarker = false;
+    cf.axes->addPlot(std::make_unique<ErrorbarPlot>(std::move(x), std::move(y), cfg));
+    auto img = cf.render();
+
+    size_t magenta = 0;
+    for (uint32_t py = 0; py < 256; ++py)
+        for (uint32_t px = 0; px < 256; ++px) {
+            Pixel p = img.get(px, py);
+            if (p.r > 120 && p.b > 120 && p.g < 100) ++magenta;
+        }
+    EXPECT_GT(magenta, 15u) << "line-only ops handle should paint";
+}

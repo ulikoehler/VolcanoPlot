@@ -1087,6 +1087,8 @@ struct VectorRenderer::LegendVecEntry {
     plot::Color edgeColor = plot::Color::transparent();
     /// LegendHandle::lineWidthPt — marker edge width in points.
     float lineWidthPt = 0.0f;
+    /// LegendHandle::ops — custom handle drawing ops.
+    std::vector<plot::LegendHandleOp> ops;
 };
 
 std::vector<VectorRenderer::LegendVecEntry>
@@ -1096,7 +1098,7 @@ VectorRenderer::collectVecLegendEntries(const plot::Axes& axes) {
     if (lg.explicitHandles) {
         for (auto& h : *lg.explicitHandles)
             entries.push_back({h.label, h.color, h.marker, h.points,
-                               h.edgeColor, h.lineWidthPt});
+                               h.edgeColor, h.lineWidthPt, h.ops});
     } else {
         for (auto& plot : axes.plots()) {
             if (auto it = lg.handlerMap.find(std::type_index(typeid(*plot)));
@@ -1104,13 +1106,13 @@ VectorRenderer::collectVecLegendEntries(const plot::Axes& axes) {
                 for (auto& h : it->second(*plot))
                     entries.push_back(
                         {std::move(h.label), h.color, h.marker, h.points,
-                         h.edgeColor, h.lineWidthPt});
+                         h.edgeColor, h.lineWidthPt, std::move(h.ops)});
                 continue;
             }
             for (auto& h : plot->legendEntries())
                 entries.push_back(
                     {std::move(h.label), h.color, h.marker, h.points,
-                     h.edgeColor, h.lineWidthPt});
+                     h.edgeColor, h.lineWidthPt, std::move(h.ops)});
         }
     }
     for (size_t i = 0; i < lg.explicitLabels.size() && i < entries.size();
@@ -1372,7 +1374,46 @@ void VectorRenderer::emitLegendBox(VectorCanvas& c,
                 ? colX + handleW + textGap
                 : colX;
 
-            if (e.marker == plot::LegendMarker::Line) {
+            if (!e.ops.empty()) {
+                // Custom handle ops — normalized to the handle cell,
+                // same contract as the raster path (Renderer::drawLegend).
+                const float cX = hX, cY = midY - hBoxH * 0.5f;
+                const float cW = handleW, cH = hBoxH;
+                const auto opCol = [&](const plot::LegendHandleOp& o) {
+                    return o.color.a > 0.0f ? o.color : e.color;
+                };
+                const auto opW = [&](const plot::LegendHandleOp& o) {
+                    // Pen.width is px — convert pt like the raster path.
+                    if (o.widthPt > 0.0f) return o.widthPt * dpi / 72.0f;
+                    if (e.lineWidthPt > 0.0f)
+                        return e.lineWidthPt * dpi / 72.0f;
+                    return 2.0f;
+                };
+                for (const auto& o : e.ops) {
+                    const float ax = cX + o.x0 * cW, ay = cY + o.y0 * cH;
+                    const float bx = cX + o.x1 * cW, by = cY + o.y1 * cH;
+                    switch (o.kind) {
+                    case plot::LegendOpKind::LineSeg:
+                        line(c, {ax, ay}, {bx, by}, penOf(opCol(o), opW(o)));
+                        break;
+                    case plot::LegendOpKind::FilledRect:
+                        fillRect(c, {int32_t(std::min(ax, bx)),
+                                     int32_t(std::min(ay, by)),
+                                     uint32_t(std::abs(bx - ax)),
+                                     uint32_t(std::abs(by - ay))},
+                                 opCol(o));
+                        break;
+                    case plot::LegendOpKind::Disc:
+                        disc(ax, ay, o.size * cH, opCol(o));
+                        break;
+                    case plot::LegendOpKind::Marker:
+                        // Vector legend has no marker-shape path yet —
+                        // draw the disc approximation.
+                        disc(ax, ay, o.size * cH, opCol(o));
+                        break;
+                    }
+                }
+            } else if (e.marker == plot::LegendMarker::Line) {
                 line(c, {hX, midY}, {hX + handleW, midY},
                      penOf(e.color, 2.0f));
                 const float rad = markerSize * 0.3f;

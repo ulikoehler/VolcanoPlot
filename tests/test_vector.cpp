@@ -684,3 +684,33 @@ TEST(VectorSvg, FigureLegendCollectsAllAxesEntries) {
     float y = std::stof(doc.substr(yPos + 3));
     EXPECT_GT(y, 200.0f);
 }
+
+TEST(VectorSvg, ErrorbarLegendEmitsOpsPrimitives) {
+    // Data parked off-viewport — only the legend handle ops remain, so
+    // the op colors isolate the custom-handle vector output.
+    PlotTestHarness harness(256, 256);
+    Figure fig;
+    auto* ax = fig.addAxes();
+    ax->setViewport({0, 1, 0, 1});
+    ax->legend().location = "upper left";
+    ErrorbarConfig cfg;
+    cfg.label = "err";
+    cfg.yerr = {2};
+    cfg.color = Color::fromRgba8(31, 119, 180, 255);     // #1f77b4
+    cfg.markerColor = Color::fromRgba8(255, 0, 0, 255);  // #ff0000
+    cfg.errorbarColor = Color::fromRgba8(0, 200, 0, 255); // #00c800
+    cfg.drawLine = true;
+    cfg.drawMarker = true;
+    cfg.drawCaps = true;
+    cfg.capSize = 5;
+    ax->addPlot(std::make_unique<ErrorbarPlot>(
+        std::vector<float>{-10}, std::vector<float>{-10}, cfg));
+    TmpFile f("volcano_vec_errlegend.svg");
+    ASSERT_TRUE(harness.renderer().savefig(fig, f.path));
+    auto doc = readText(f.path);
+    // Green error-bar + cap strokes, blue data-line stroke, red
+    // marker disc — all native vector primitives.
+    EXPECT_NE(doc.find("stroke=\"#00c800\""), std::string::npos);
+    EXPECT_NE(doc.find("stroke=\"#1f77b4\""), std::string::npos);
+    EXPECT_NE(doc.find("fill=\"#ff0000\""), std::string::npos);
+}

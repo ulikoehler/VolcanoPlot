@@ -181,6 +181,35 @@ enum class MarkerFill {
     Full = 0, Left = 1, Right = 2, Bottom = 3, Top = 4, None = 5,
 };
 
+/// Drawing primitive for a custom legend handle (matplotlib's
+/// HandlerBase custom artists). When `LegendHandle::ops` is non-empty
+/// the legend draws these ops in handle-cell space instead of the
+/// built-in marker-shape handle.
+enum class LegendOpKind : uint8_t {
+    LineSeg,     ///< stroked segment (x0,y0)→(x1,y1)
+    FilledRect,  ///< filled rectangle with corners (x0,y0)-(x1,y1)
+    Disc,        ///< filled disc centered at (x0,y0), radius `size`
+    Marker,      ///< marker glyph at (x0,y0), radius `size`, `shape`
+};
+
+/// One custom-handle drawing op. Coordinates are normalized to the
+/// handle cell: x ∈ [0,1] maps left→right across the handle width,
+/// y ∈ [0,1] maps top→bottom across the handle box height — handles
+/// stay proportional at any DPI/figure size.
+struct LegendHandleOp {
+    LegendOpKind kind = LegendOpKind::LineSeg;
+    float x0 = 0.0f, y0 = 0.0f;   ///< start / rect corner / center
+    float x1 = 1.0f, y1 = 0.0f;   ///< end / opposite rect corner
+    /// Disc/Marker radius as a fraction of the cell height.
+    float size = 0.0f;
+    /// Stroke width in points; 0 → renderer default.
+    float widthPt = 0.0f;
+    /// Op color; alpha 0 → inherit the handle's color.
+    Color color{0.0f, 0.0f, 0.0f, 0.0f};
+    /// Marker glyph for LegendOpKind::Marker.
+    MarkerStyle shape = MarkerStyle::None;
+};
+
 
 /// One legend entry (label + handle appearance). Plots with multiple
 /// legend items (e.g. per-series) produce several handles.
@@ -205,6 +234,11 @@ struct LegendHandle {
     /// the handle markers are drawn in this shape instead of generic
     /// discs. MarkerStyle::None → legacy filled discs.
     MarkerStyle markerShape = MarkerStyle::None;
+    /// Custom handle drawing (mpl HandlerBase custom artists): when
+    /// non-empty, these ops replace the built-in handle entirely —
+    /// e.g. an errorbar line with cap ticks, a colorbar strip, a
+    /// hatched patch. Empty → the marker/points fields apply.
+    std::vector<LegendHandleOp> ops;
 };
 
 /// Default color cycle (matplotlib's "tab10" palette).
