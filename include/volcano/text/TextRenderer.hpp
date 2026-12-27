@@ -89,7 +89,16 @@ public:
     /// ascent = distance from baseline to top of text.
     /// Multi-line strings: width = widest line, height covers all lines,
     /// ascent = first line's ascent.
-    struct TextMetrics { float width; float height; float ascent; };
+    struct TextMetrics {
+        float width;
+        float height;
+        float ascent;
+        /// Distance from the first line's baseline down to the
+        /// LAST line's baseline (0 for single-line text). mpl
+        /// va='baseline' anchors the last line for multiline
+        /// blocks (text.py _get_layout: offsety = ys[-1]).
+        float lastBaseline = 0.0f;
+    };
     TextMetrics measureText(std::string_view text, float scale = 1.0f,
                             font_face* face = nullptr);
 

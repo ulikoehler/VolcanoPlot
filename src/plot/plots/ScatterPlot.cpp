@@ -53,13 +53,16 @@ std::vector<Color> ScatterPlot::pointColors() const {
     return colors;
 }
 
-/// Per-point marker diameters: sizes_ where provided, series_.size
-/// elsewhere (mpl scatter s=<array> broadcast behavior).
+/// Per-point marker diameters in pixels: sizes_ where provided,
+/// series_.size elsewhere (mpl scatter s=<array> broadcast behavior).
+/// Both are stored in points (mpl markersize units) and converted at
+/// the effective render dpi, so savefig(dpi=...) scales markers.
 std::vector<float> ScatterPlot::pointSizes() const {
     const size_t n = series_.points.size();
-    std::vector<float> sizes(n, series_.size);
+    const float kPtPx = (owner() ? owner()->dpi() : 100.0f) / 72.0f;
+    std::vector<float> sizes(n, series_.size * kPtPx);
     for (size_t i = 0; i < n && i < sizes_.size(); ++i)
-        sizes[i] = sizes_[i];
+        sizes[i] = sizes_[i] * kPtPx;
     return sizes;
 }
 
@@ -199,19 +202,22 @@ void ScatterPlot::draw(render::Cmd& cmd, render::Renderer& r,
             }
         }
         const float mew = std::max(series_.markerEdgeWidth * dpi / 72.0f, 0.5f);
+        // series_.size is in points (mpl markersize) — convert at the
+        // effective render dpi.
+        const float sizePx = series_.size * dpi / 72.0f;
         auto normalPass = [&](Point2D off) {
             if (off.x || off.y)
                 for (auto& p : px) { p.x += off.x; p.y += off.y; }
             if (series_.markerPath)
                 drawMarkersPx(r, cmd, vrect, px,
-                              markerGeom(*series_.markerPath), series_.size,
+                              markerGeom(*series_.markerPath), sizePx,
                               series_.resolvedColor(), mew,
                               series_.applyAlpha(series_.markerFaceColor),
                               series_.applyAlpha(series_.markerEdgeColor),
                               pcCache_, psCache_);
             else if (!series_.markerTex.empty())
                 drawTexMarkersPx(r, cmd, vrect, px, series_.markerTex,
-                                 series_.resolvedColor(), series_.size);
+                                 series_.resolvedColor(), sizePx);
             else {
                 auto g = markerGeom(series_.marker, series_.markerNumsides,
                                     series_.markerAngle);
@@ -225,7 +231,7 @@ void ScatterPlot::draw(render::Cmd& cmd, render::Renderer& r,
                         static_cast<float>(series_.markerFill),
                         static_cast<float>(series_.markerNumsides),
                         series_.markerAngle};
-                drawMarkersPx(r, cmd, vrect, px, g, series_.size,
+                drawMarkersPx(r, cmd, vrect, px, g, sizePx,
                               series_.resolvedColor(), mew,
                               series_.applyAlpha(series_.markerFaceColor),
                               series_.applyAlpha(series_.markerEdgeColor),
@@ -261,7 +267,7 @@ void ScatterPlot::draw(render::Cmd& cmd, render::Renderer& r,
             for (auto& p : opx) { p.x += off.x; p.y += off.y; }
             if (series_.markerPath) {
                 drawMarkersPx(r, cmd, vrect, opx,
-                              markerGeom(*series_.markerPath), series_.size,
+                              markerGeom(*series_.markerPath), sizePx,
                               series_.resolvedColor(), ew,
                               faceOv ? faceOv : series_.applyAlpha(series_.markerFaceColor),
                               edgeOv ? edgeOv : series_.applyAlpha(series_.markerEdgeColor),
@@ -269,7 +275,7 @@ void ScatterPlot::draw(render::Cmd& cmd, render::Renderer& r,
             } else if (!series_.markerTex.empty()) {
                 drawTexMarkersPx(r, cmd, vrect, opx, series_.markerTex,
                                  faceOv.value_or(series_.resolvedColor()),
-                                 series_.size);
+                                 sizePx);
             } else {
                 auto g = markerGeom(series_.marker, series_.markerNumsides,
                                     series_.markerAngle);
@@ -284,7 +290,7 @@ void ScatterPlot::draw(render::Cmd& cmd, render::Renderer& r,
                         static_cast<float>(series_.markerFill),
                         static_cast<float>(series_.markerNumsides),
                         series_.markerAngle};
-                drawMarkersPx(r, cmd, vrect, opx, g, series_.size,
+                drawMarkersPx(r, cmd, vrect, opx, g, sizePx,
                               series_.resolvedColor(), ew,
                               faceOv ? faceOv : series_.applyAlpha(series_.markerFaceColor),
                               edgeOv ? edgeOv : series_.applyAlpha(series_.markerEdgeColor),
@@ -347,14 +353,16 @@ void ScatterPlot::emitVector(render::VectorCanvas& c, const Axes& axes,
     }
     // TeX marker: emit the Unicode-flattened glyph string centered per
     // point (approximate centering — writers lack font metrics).
+    const float kPtPxV = dpi / 72.0f;
+    const float sizePxV = series_.size * kPtPxV;
     if (!series_.markerTex.empty()) {
         auto uni = text::mathTextToUnicode(series_.markerTex);
-        const float halfW = series_.size * 0.3f * float(uni.size());
+        const float halfW = sizePxV * 0.3f * float(uni.size());
         for (const auto& dp : src) {
             auto p = toPx(dp);
             if (!std::isfinite(p.x) || !std::isfinite(p.y)) continue;
-            c.text({p.x - halfW, p.y + series_.size * 0.35f},
-                   uni, series_.size, series_.resolvedColor());
+            c.text({p.x - halfW, p.y + sizePxV * 0.35f},
+                   uni, sizePxV, series_.resolvedColor());
         }
         return;
     }
@@ -364,7 +372,7 @@ void ScatterPlot::emitVector(render::VectorCanvas& c, const Axes& axes,
                      series_.markerAngle);
     bool fill = series_.markerFill != MarkerFill::None;
     Color baseC = fill ? series_.resolvedColor() : Color::transparent();
-    float mew = std::max(1.0f, series_.size * 0.1f);
+    float mew = std::max(1.0f, sizePxV * 0.1f);
     // Per-point colors feed the marker face unless an explicit
     // markerfacecolor overrides (mpl scatter c= maps the face).
     std::optional<Color> faceOv = series_.applyAlpha(series_.markerFaceColor);
@@ -374,7 +382,7 @@ void ScatterPlot::emitVector(render::VectorCanvas& c, const Axes& axes,
             auto q = toPx(p);
             return Point2D{q.x + off.x, q.y + off.y};
         };
-        emitMarkerAt(c, offPx, src, g, series_.size, fc, ew,
+        emitMarkerAt(c, offPx, src, g, sizePxV, fc, ew,
                      std::nullopt, edge, {}, psCache_);
     };
     auto passColored = [&](Point2D off, std::optional<Color> edge,
@@ -383,7 +391,7 @@ void ScatterPlot::emitVector(render::VectorCanvas& c, const Axes& axes,
             auto q = toPx(p);
             return Point2D{q.x + off.x, q.y + off.y};
         };
-        emitMarkerAt(c, offPx, src, g, series_.size, baseC, ew,
+        emitMarkerAt(c, offPx, src, g, sizePxV, baseC, ew,
                      faceOv, edge, pcCache_, psCache_);
     };
     if (pathEffects.empty()) {

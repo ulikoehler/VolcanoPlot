@@ -450,6 +450,7 @@ Point2D toDisplay(float x, float y, CoordSystem coords,
 /// Compute the pixel position of text given alignment and text metrics.
 /// `metrics` = {width, height, ascent} from TextRenderer::measureText.
 Point2D alignText(Point2D pos, HAlign ha, VAlign va,
-                  float width, float height, float ascent);
+                  float width, float height, float ascent,
+                  float lastBaseline = 0.0f);
 
 } // namespace volcano::plot

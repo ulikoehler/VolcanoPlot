@@ -196,8 +196,8 @@ void Renderer::drawRichText(render::Cmd& cmd, plot::Rect2D scissor,
         }, mathFontset_, alt);
     float cosR = std::cos(rotation), sinR = std::sin(rotation);
     auto rot = [&](float px, float py) {
-        return plot::Point2D{x + px * cosR - py * sinR,
-                             y + px * sinR + py * cosR};
+        return plot::Point2D{x + px * cosR + py * sinR,
+                             y - px * sinR + py * cosR};
     };
     for (const auto& r : lay.runs) {
         auto p = rot(r.x, r.baseline);
@@ -263,6 +263,42 @@ void Renderer::drawRichTextFx(render::Cmd& cmd, plot::Rect2D scissor,
 }
 
 namespace {
+
+/// mpl rotation_mode='default' text alignment, y-down screen space.
+/// The unrotated text bbox corners (relative to the baseline origin)
+/// are rotated about that origin — positive rotation is visually
+/// counterclockwise (mpl semantics) — and the rotated bbox is then
+/// aligned to the anchor point by ha/va. Returns the draw origin
+/// (baseline start) to pass to the text renderer.
+inline plot::Point2D alignRotatedText(
+    float anchorX, float anchorY, float width, float ascent,
+    float descent, float rotation, plot::HAlign ha, plot::VAlign va) {
+    float c = std::cos(rotation), s = std::sin(rotation);
+    auto rotP = [&](float dx, float dy) {
+        return plot::Point2D{dx * c + dy * s, -dx * s + dy * c};
+    };
+    // Text bbox relative to the baseline origin: spans x ∈ [0, width],
+    // y ∈ [-ascent, descent] (y-down: ascent up, descent down).
+    const plot::Point2D corners[4] = {rotP(0.0f, -ascent),
+                                      rotP(width, -ascent),
+                                      rotP(width, descent),
+                                      rotP(0.0f, descent)};
+    float xmin = corners[0].x, xmax = corners[0].x;
+    float ymin = corners[0].y, ymax = corners[0].y;
+    for (const auto& p : corners) {
+        xmin = std::min(xmin, p.x);
+        xmax = std::max(xmax, p.x);
+        ymin = std::min(ymin, p.y);
+        ymax = std::max(ymax, p.y);
+    }
+    float offx = ha == plot::HAlign::Center ? (xmin + xmax) * 0.5f
+               : ha == plot::HAlign::Right  ? xmax : xmin;
+    float offy = va == plot::VAlign::Top     ? ymin
+               : va == plot::VAlign::Bottom  ? ymax
+               : va == plot::VAlign::Center  ? (ymin + ymax) * 0.5f
+               : 0.0f; // Baseline: rotate about the anchor itself.
+    return {anchorX - offx, anchorY - offy};
+}
 
 /// Is the projection one of the geographic kinds?
 inline bool isGeoProj(plot::ProjectionKind k) noexcept {
@@ -414,25 +450,26 @@ void Renderer::drawText(render::Cmd& cmd, const plot::Axes& axes,
                     continue;
                 auto m = measureRichText(label, xTickScale);
                 float rot = style.xAxis.tickFont.rotation;
+                // Rotated bbox height = h·|cosθ| + w·|sinθ| — the
+                // xlabel clears the full rotated extent (mpl unions
+                // the rotated tick bboxes for label placement).
                 tickLabelH = std::max(tickLabelH,
-                    m.ascent + m.width * std::abs(std::sin(rot)));
-                // bottom: text top at tickEnd + spacing (y - ascent = top)
-                // top: text bottom at tickEnd - spacing (y+descent = bottom)
-                float baseY = top ? tickEnd - kTickSpacing - m.height + m.ascent
-                                  : tickEnd + kTickSpacing + m.ascent;
-                float x, y = baseY;
-                if (rot != 0.0f) {
-                    // Rotated: anchor the baseline's right end at the tick
-                    // (matplotlib's ha='right' for rotated xticklabels).
-                    float cosR = std::cos(rot), sinR = std::sin(rot);
-                    x = px - m.width * cosR;
-                    y = baseY - m.width * sinR;
-                } else {
-                    // Horizontal center at px; label outside the tick mark.
-                    x = px - m.width * 0.5f;
-                }
-                drawRichText(cmd, fullRect, label, x, y, xTickColor, xTickScale,
-                             rot, plot::HAlign::Left,
+                    m.height * std::abs(std::cos(rot)) +
+                    m.width * std::abs(std::sin(rot)));
+                // mpl XTick label1/label2: ha='center', va='top' below
+                // the axis / 'bottom' above it, anchored at the tick
+                // with the tick pad. rotation_mode='default': the bbox
+                // is rotated first, then aligned — so rotated labels
+                // stay centered on the tick by their rotated extents.
+                const float descent = m.height - m.ascent;
+                float anchorY = top ? tickEnd - kTickSpacing
+                                    : tickEnd + kTickSpacing;
+                auto org = alignRotatedText(
+                    px, anchorY, m.width, m.ascent, descent, rot,
+                    style.xAxis.tickFont.halign,
+                    top ? plot::VAlign::Bottom : plot::VAlign::Top);
+                drawRichText(cmd, fullRect, label, org.x, org.y, xTickColor,
+                             xTickScale, rot, plot::HAlign::Left,
                              &style.xAxis.tickFont);
             }
             // Minor tick labels: an explicit minor formatter, or mpl's
@@ -579,23 +616,20 @@ void Renderer::drawText(render::Cmd& cmd, const plot::Axes& axes,
                 tickLabelW = std::max(tickLabelW,
                     m.width * std::abs(std::cos(rot)) +
                     m.height * std::abs(std::sin(rot)));
-                // Label sits outside the tick mark, vertically centered.
-                float baseY = py + m.ascent - m.height * 0.5f;
-                float x, y = baseY;
-                if (rot != 0.0f) {
-                    // Rotated: anchor the baseline's edge at the tick mark,
-                    // keeping the same vertical center (mpl va='center').
-                    float cosR = std::cos(rot), sinR = std::sin(rot);
-                    float e = right ? tickEnd + kTickSpacing
-                                    : tickEnd - kTickSpacing;
-                    x = right ? e : e - m.width * cosR;
-                    y = right ? baseY : baseY - m.width * sinR;
-                } else {
-                    x = right ? tickEnd + kTickSpacing
-                              : tickEnd - kTickSpacing - m.width;
-                }
-                drawRichText(cmd, fullRect, label, x, y, yTickColor, yTickScale,
-                             rot, plot::HAlign::Left,
+                // mpl YTick label1/label2: va='center', ha='right'
+                // left of the axis / 'left' right of it, anchored at
+                // the tick with the tick pad (rotation_mode='default').
+                const float descent = m.height - m.ascent;
+                float anchorX = right ? tickEnd + kTickSpacing
+                                      : tickEnd - kTickSpacing;
+                auto ha = style.yAxis.tickFont.halign;
+                if (ha == plot::HAlign::Center)
+                    ha = right ? plot::HAlign::Left : plot::HAlign::Right;
+                auto org = alignRotatedText(
+                    anchorX, py, m.width, m.ascent, descent, rot,
+                    ha, plot::VAlign::Center);
+                drawRichText(cmd, fullRect, label, org.x, org.y, yTickColor,
+                             yTickScale, rot, plot::HAlign::Left,
                              &style.yAxis.tickFont);
             }
             if (logMinorLabels(tc, axes.yscale())) {
@@ -646,9 +680,9 @@ void Renderer::drawText(render::Cmd& cmd, const plot::Axes& axes,
                          0.0f, plot::HAlign::Left, &style.yAxis.tickFont);
         }
 
-        // --- Y axis label --- Rotate -90° (clockwise in screen space,
-        // Y-down) so the label reads bottom-to-top. The rotation origin is
-        // the text baseline (x, y). After rotation:
+        // --- Y axis label --- Rotate +90° (counterclockwise, mpl
+        // rotation='vertical') so the label reads bottom-to-top. The
+        // rotation origin is the text baseline (x, y). After rotation:
         //   - text width becomes vertical extent (upward from origin)
         //   - ascent becomes leftward extent, descent becomes rightward
         // We want: vertical center at axes middle, positioned outside the
@@ -671,10 +705,10 @@ void Renderer::drawText(render::Cmd& cmd, const plot::Axes& axes,
                                           m.height * 0.5f);
             float ox = centerPos - m.height / 2.0f + m.ascent +
                        d * axes.yLabelShiftPx;
-            constexpr float kRotMinus90 = -1.5707963267948966f; // -π/2
+            constexpr float kRot90 = 1.5707963267948966f; // +π/2
             drawRichText(cmd, fullRect,
                 style.yAxis.label, ox, oy, style.yAxis.labelColor, yLabelScale,
-                kRotMinus90 + style.yAxis.labelFont.rotation,
+                kRot90 + style.yAxis.labelFont.rotation,
                 plot::HAlign::Center, &style.yAxis.labelFont);
         }
 
@@ -748,7 +782,8 @@ Renderer::AxisLabelDepths Renderer::measureAxisLabelDepths(
             auto m = measureRichText(label, xTickScale);
             float rot = style.xAxis.tickFont.rotation;
             tickLabelH = std::max(tickLabelH,
-                m.ascent + m.width * std::abs(std::sin(rot)));
+                m.height * std::abs(std::cos(rot)) +
+                m.width * std::abs(std::sin(rot)));
         }
         auto m = measureRichText(style.xAxis.label, xLabelScale);
         d.x = outLen + tc.majorPad * figDpi / 72.0f + tickLabelH +
@@ -1491,21 +1526,31 @@ Renderer::collectLegendEntries(const plot::Axes& axes) {
         for (auto& h : *lg.explicitHandles)
             entries.push_back(
                 {h.label, h.color, h.marker, h.points, h.lineWidthPt,
-                 h.edgeColor});
+                 h.edgeColor, h.markerShape});
     } else {
         for (auto& plot : axes.plots()) {
             if (auto it = lg.handlerMap.find(std::type_index(typeid(*plot)));
                 it != lg.handlerMap.end()) {
                 for (auto& h : it->second(*plot))
                     entries.push_back({std::move(h.label), h.color, h.marker,
-                                       h.points, h.lineWidthPt, h.edgeColor});
+                                       h.points, h.lineWidthPt, h.edgeColor,
+                                       h.markerShape});
                 continue;
             }
             for (auto& h : plot->legendEntries())
                 entries.push_back({std::move(h.label), h.color, h.marker,
-                                   h.points, h.lineWidthPt, h.edgeColor});
+                                   h.points, h.lineWidthPt, h.edgeColor,
+                                   h.markerShape});
         }
     }
+    // mpl get_legend_handles_labels: artists with empty labels or
+    // labels starting with '_' never enter the auto-collected legend.
+    // (explicitHandles= keeps mpl's trust-the-caller semantics: those
+    // entries survive regardless of label.)
+    if (!lg.explicitHandles)
+        std::erase_if(entries, [](const LegendEntry& e) {
+            return e.label.empty() || e.label.front() == '_';
+        });
     for (size_t i = 0; i < lg.explicitLabels.size() && i < entries.size();
          ++i)
         entries[i].label = lg.explicitLabels[i];
@@ -1711,6 +1756,89 @@ plot::Rect2D Renderer::paintLegendBox(
         }
         gpu().spine().drawTriangles(cmd, fullRect, ext, fan, col);
     };
+    // mpl marker shapes for legend handles (screen coords, y-down):
+    // filled polygonal shapes as triangle fans, stroked shapes as line
+    // strips. Marker vertices follow matplotlib.markers' unit-circle
+    // paths, scaled by r.
+    auto shape = [&](float cx, float cy, float r, plot::MarkerStyle ms,
+                     plot::Color col) {
+        constexpr float pi = 3.14159265358979f;
+        // Regular n-gon fan with first vertex at angle a0 (radians,
+        // y-down positive-clockwise).
+        auto poly = [&](int n, float a0) {
+            std::vector<plot::Point2D> fan;
+            fan.reserve(3 * n);
+            for (int k = 0; k < n; ++k) {
+                const float t0 = a0 + k * 2.0f * pi / n;
+                const float t1 = a0 + (k + 1) * 2.0f * pi / n;
+                fan.push_back({cx, cy});
+                fan.push_back({cx + r * std::cos(t0), cy + r * std::sin(t0)});
+                fan.push_back({cx + r * std::cos(t1), cy + r * std::sin(t1)});
+            }
+            gpu().spine().drawTriangles(cmd, fullRect, ext, fan, col);
+        };
+        // Cross/asterisk strokes: m arms through the center.
+        auto strokes = [&](int arms, float a0) {
+            const float lw = std::max(1.0f, r * 0.4f);
+            for (int k = 0; k < arms; ++k) {
+                const float t = a0 + k * pi / arms;
+                plot::Point2D pts[] = {
+                    {cx - r * std::cos(t), cy - r * std::sin(t)},
+                    {cx + r * std::cos(t), cy + r * std::sin(t)}};
+                gpu().spine().drawLineStrip(cmd, fullRect, ext, pts, col, lw);
+            }
+        };
+        using MS = plot::MarkerStyle;
+        switch (ms) {
+        case MS::Triangle:    poly(3, -pi / 2.0f); break;
+        case MS::TriDown:     poly(3, pi / 2.0f); break;
+        case MS::TriLeft:     poly(3, pi); break;
+        case MS::TriRight:    poly(3, 0.0f); break;
+        case MS::Square:      poly(4, pi / 4.0f - pi / 2.0f); break;
+        case MS::Diamond:     poly(4, -pi / 2.0f); break;
+        case MS::ThinDiamond: {
+            std::vector<plot::Point2D> fan;
+            const plot::Point2D v[4] = {{cx, cy - r}, {cx + r * 0.6f, cy},
+                                        {cx, cy + r}, {cx - r * 0.6f, cy}};
+            for (int k = 0; k < 4; ++k) {
+                fan.push_back({cx, cy});
+                fan.push_back(v[k]);
+                fan.push_back(v[(k + 1) % 4]);
+            }
+            gpu().spine().drawTriangles(cmd, fullRect, ext, fan, col);
+            break;
+        }
+        case MS::Pentagon:    poly(5, -pi / 2.0f); break;
+        case MS::Hexagon1:    poly(6, 0.0f); break;
+        case MS::Hexagon2:    poly(6, pi / 6.0f); break;
+        case MS::Octagon:     poly(8, pi / 8.0f); break;
+        case MS::Star: {
+            // mpl '*': 5-point star, inner radius = 1/phi² of outer.
+            std::vector<plot::Point2D> fan;
+            fan.reserve(3 * 10);
+            const float ri = r * 0.381966f;
+            for (int k = 0; k < 10; ++k) {
+                const float ro0 = (k % 2 == 0) ? r : ri;
+                const float ro1 = ((k + 1) % 2 == 0) ? r : ri;
+                const float t0 = -pi / 2.0f + k * pi / 5.0f;
+                const float t1 = -pi / 2.0f + (k + 1) * pi / 5.0f;
+                fan.push_back({cx, cy});
+                fan.push_back({cx + ro0 * std::cos(t0), cy + ro0 * std::sin(t0)});
+                fan.push_back({cx + ro1 * std::cos(t1), cy + ro1 * std::sin(t1)});
+            }
+            gpu().spine().drawTriangles(cmd, fullRect, ext, fan, col);
+            break;
+        }
+        case MS::Plus:        case MS::PlusFilled: strokes(2, 0.0f); break;
+        case MS::X:           case MS::XFilled:    strokes(2, pi / 4.0f); break;
+        case MS::Tri1:        strokes(3, -pi / 2.0f); break;
+        case MS::Tri2:        strokes(3, pi / 2.0f); break;
+        case MS::Tri3:        strokes(3, pi); break;
+        case MS::Tri4:        strokes(3, 0.0f); break;
+        case MS::Point: case MS::Pixel: case MS::Circle:
+        default:              disc(cx, cy, r, col); break;
+        }
+    };
 
     // Draw each entry: handle (line/marker) + text label. Each column
     // packs its own items top-down with labelspacing between them.
@@ -1745,11 +1873,15 @@ plot::Rect2D Renderer::paintLegendBox(
                     ? e.lineWidthPt * L.dpi / 72.0f : 2.0f;
                 gpu().spine().drawLineStrip(cmd, fullRect, ext, pts, e.color, hwPx);
                 // mpl numpoints: markers evenly spaced on the segment.
-                const float rad = markerSize * 0.3f;
+                // mpl legend handle markers use the marker's full size
+                // (legend.markerscale × fontsize diameter, half = radius).
+                const float rad = e.markerShape != plot::MarkerStyle::None
+                    ? markerSize * 0.5f : markerSize * 0.3f;
                 for (int p = 0; p < npts; ++p) {
                     const float fx = npts == 1 ? 0.5f
                         : float(p) / float(npts - 1);
-                    disc(hX + fx * handleW, midY, rad, e.color);
+                    shape(hX + fx * handleW, midY, rad, e.markerShape,
+                          e.color);
                 }
             } else if (e.marker == plot::LegendMarker::Circle) {
                 // mpl scatterpoints: discs spread across the handle.
@@ -1766,7 +1898,7 @@ plot::Rect2D Renderer::paintLegendBox(
                     const float cx = hX + handleW * 0.15f + fx * handleW * 0.7f;
                     if (edgePx > 0.0f)
                         disc(cx, midY, rad + edgePx, e.edgeColor);
-                    disc(cx, midY, rad - edgePx, e.color);
+                    shape(cx, midY, rad - edgePx, e.markerShape, e.color);
                 }
             } else {
                 // Filled square centered in the handle area.
@@ -1964,7 +2096,16 @@ void Renderer::blitDrawAnimated(plot::Figure& figure) {
 void Renderer::renderFrameSubset(plot::Figure& figure, DrawSubset subset) {
     ++frameSeq_;
     auto ext = backend_.extent();
-    figure.layout(plot::Extent2D{ext.width, ext.height});
+    // tight raster expansion: lay out at the original canvas size, then
+    // translate every axes rect into the enlarged frame.
+    auto layoutExt = tightLayoutExtent_.value_or(
+        plot::Extent2D{ext.width, ext.height});
+    figure.layout(layoutExt);
+    if (tightShiftPx_.x != 0.0f || tightShiftPx_.y != 0.0f)
+        for (auto& pl : figure.placements()) {
+            pl.axes->rect.x += int32_t(std::lround(tightShiftPx_.x));
+            pl.axes->rect.y += int32_t(std::lround(tightShiftPx_.y));
+        }
     mathFontset_ = text::parseMathFontset(figure.style().mathFontset);
     if (figure.alignXLabels() || figure.alignYLabels())
         alignAxesLabels(figure);
@@ -2142,7 +2283,7 @@ void Renderer::renderFrameSubset(plot::Figure& figure, DrawSubset subset) {
             auto m = measureRichText(t.text, t.fontSize * kFS);
             if (t.hasBbox || t.bboxFaceColor.a > 0.0f) {
                 auto al = plot::alignText(pos, t.halign, t.valign,
-                                          m.width, m.height, m.ascent);
+                                          m.width, m.height, m.ascent, m.lastBaseline);
                 drawTextBbox(cmd, fullRect, ext, gpu().spine(),
                              al.x, al.y - m.ascent,
                              m.width, m.height, t.bboxPadding,
@@ -2151,7 +2292,7 @@ void Renderer::renderFrameSubset(plot::Figure& figure, DrawSubset subset) {
                              t.fontSize * dpi / 72.0f);
             }
             auto al = plot::alignText(pos, t.halign, t.valign,
-                                      m.width, m.height, m.ascent);
+                                      m.width, m.height, m.ascent, m.lastBaseline);
             drawRichTextFx(cmd, fullRect, t.pathEffects, t.text,
                            al.x, al.y, t.color, t.fontSize * kFS,
                            t.rotation, t.halign, dpi, &t.font);
@@ -2552,7 +2693,7 @@ void Renderer::drawAnnotations(render::Cmd& cmd, const plot::Axes& axes,
         auto m = measureRichText(t.text, scale);
         {
             auto al = plot::alignText(pos, t.halign, t.valign,
-                                      m.width, m.height, m.ascent);
+                                      m.width, m.height, m.ascent, m.lastBaseline);
             t.drawBox = {int32_t(al.x), int32_t(al.y - m.ascent),
                          uint32_t(m.width), uint32_t(m.height)};
         }
@@ -2564,7 +2705,7 @@ void Renderer::drawAnnotations(render::Cmd& cmd, const plot::Axes& axes,
         // Draw background box if requested (mpl FancyBboxPatch).
         if (t.hasBbox || t.bboxFaceColor.a > 0.0f) {
             auto aligned = plot::alignText(pos, t.halign, t.valign,
-                                           m.width, m.height, m.ascent);
+                                           m.width, m.height, m.ascent, m.lastBaseline);
             drawTextBbox(cmd, clipRect, backend_.extent(), gpu().spine(),
                          aligned.x, aligned.y - m.ascent,
                          m.width, m.height, t.bboxPadding,
@@ -2574,7 +2715,7 @@ void Renderer::drawAnnotations(render::Cmd& cmd, const plot::Axes& axes,
         }
 
         auto drawPos = plot::alignText(pos, t.halign, t.valign,
-                                       m.width, m.height, m.ascent);
+                                       m.width, m.height, m.ascent, m.lastBaseline);
         drawRichTextFx(cmd, clipRect, t.pathEffects, t.text,
                        drawPos.x, drawPos.y, t.color, scale, t.rotation,
                        t.halign, dpi, &t.font);
@@ -2691,7 +2832,7 @@ void Renderer::drawAnnotations(render::Cmd& cmd, const plot::Axes& axes,
             auto m = measureRichText(a.text, scale);
             {
                 auto al = plot::alignText(textPos, a.halign, a.valign,
-                                          m.width, m.height, m.ascent);
+                                          m.width, m.height, m.ascent, m.lastBaseline);
                 a.drawBox = {int32_t(al.x), int32_t(al.y - m.ascent),
                              uint32_t(m.width), uint32_t(m.height)};
             }
@@ -2699,7 +2840,7 @@ void Renderer::drawAnnotations(render::Cmd& cmd, const plot::Axes& axes,
             // Draw background box if requested (mpl FancyBboxPatch).
             if (a.hasBbox || a.bboxFaceColor.a > 0.0f) {
                 auto aligned = plot::alignText(textPos, a.halign, a.valign,
-                                               m.width, m.height, m.ascent);
+                                               m.width, m.height, m.ascent, m.lastBaseline);
                 drawTextBbox(cmd, clipRect, backend_.extent(),
                              gpu().spine(),
                              aligned.x, aligned.y - m.ascent,
@@ -2710,13 +2851,14 @@ void Renderer::drawAnnotations(render::Cmd& cmd, const plot::Axes& axes,
             }
 
             auto drawPos = plot::alignText(textPos, a.halign, a.valign,
-                                           m.width, m.height, m.ascent);
+                                           m.width, m.height, m.ascent, m.lastBaseline);
             drawRichTextFx(cmd, clipRect, a.pathEffects, a.text,
                            drawPos.x, drawPos.y, a.color, scale, 0.0f,
                            a.halign, dpi, &a.font);
         }
     }
 }
+
 
 bool Renderer::savefig(plot::Figure& figure,
                        const std::filesystem::path& path,
@@ -2858,7 +3000,51 @@ std::vector<uint8_t> Renderer::savefigPixels(plot::Figure& figure,
     if (frameless) backend_.setClearColor(0.0f, 0.0f, 0.0f, 0.0f);
 
     prepare(figure);
+
+    // mpl bbox_inches="tight": content may overflow the canvas (wide
+    // titles, rotated tick labels, axis labels). Measure the ink union
+    // first; when it exceeds the canvas, re-render into an enlarged
+    // framebuffer with the original layout translated inward — mpl
+    // grows the canvas around the unrescaled figure. The encode step
+    // then crops to the content + pad_inches.
+    auto origExt = backend_.extent();
+    bool expanded = false;
+    if (opts.tight && textReady_) {
+        figure.layout(plot::Extent2D{origExt.width, origExt.height});
+        // The measurement replays every artist through the vector
+        // pipeline; an artist it cannot represent must never kill the
+        // savefig — fall back to the unexpanded render in that case.
+        std::optional<std::array<float, 4>> bounds;
+        try {
+            bounds = measureContentBounds(figure);
+        } catch (const std::exception&) {
+        }
+        if (bounds) {
+            auto [x0, y0, x1, y1] = *bounds;
+            // Small safety: the measurement approximates glyph ink by
+            // ascent/descent boxes and skips stroke mip offsets.
+            constexpr float safety = 2.0f;
+            float L = std::max(0.0f, -x0 + safety);
+            float T = std::max(0.0f, -y0 + safety);
+            float R = std::max(0.0f, x1 - float(origExt.width) + safety);
+            float B = std::max(0.0f, y1 - float(origExt.height) + safety);
+            if (L > 0.0f || T > 0.0f || R > 0.0f || B > 0.0f) {
+                backend_.resize(origExt.width + uint32_t(std::ceil(L + R)),
+                                origExt.height + uint32_t(std::ceil(T + B)));
+                tightLayoutExtent_ = plot::Extent2D{origExt.width,
+                                                    origExt.height};
+                tightShiftPx_ = {L, T};
+                expanded = true;
+            }
+        }
+    }
+
     renderFrame(figure);
+
+    if (expanded) {
+        tightLayoutExtent_.reset();
+        tightShiftPx_ = {0.0f, 0.0f};
+    }
 
     // Restore the clear color and patches for subsequent frames.
     if (opts.transparent || opts.facecolor || frameless) {
@@ -2872,8 +3058,10 @@ std::vector<uint8_t> Renderer::savefigPixels(plot::Figure& figure,
     }
 
     auto pixels = backend_.readbackRgba8();
-    if (pixels.empty()) return {};
     auto ext = backend_.extent();
+    if (expanded)
+        backend_.resize(origExt.width, origExt.height);
+    if (pixels.empty()) return {};
     w = ext.width;
     h = ext.height;
     return pixels;
@@ -2977,6 +3165,54 @@ private:
 };
 
 } // namespace
+
+/// Content-bounds probe shared by the raster and vector tight-bbox
+/// paths: lays the figure out at the current backend extent and records
+/// the union of everything the VectorRenderer would emit — including
+/// geometry that overflows the canvas (mpl bbox_inches='tight' expands
+/// the canvas around exactly this ink).
+std::optional<std::array<float, 4>> Renderer::measureContentBounds(
+    plot::Figure& figure) {
+    auto ext = backend_.extent();
+    VectorRenderer::MeasureFn measure;
+    if (textReady_)
+        measure = [this](std::string_view s, float sc) {
+            auto m = gpu().text().measureText(s, sc);
+            return text::TextMeasure{m.width, m.height, m.ascent};
+        };
+    VectorRenderer::RasterFn rasterize =
+        [this](const plot::Axes& axes,
+               std::span<const plot::IPlot* const> plots,
+               std::vector<uint8_t>& rgba, uint32_t& w, uint32_t& h) {
+            ++frameSeq_;
+            backend_.setClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+            auto cmdOwner = backend_.beginFrame();
+            render::Cmd& cmd = *cmdOwner;
+            gpu().spine().resetScratch();
+            gpu().instancedPath().resetScratch();
+            gpu().sharedPoints().resetScratch();
+            gpu().text().resetScratch();
+            for (auto* p : plots)
+                if (p->visible)
+                    const_cast<plot::IPlot*>(p)->draw(cmd, *this, axes,
+                                                      axes.rect);
+            backend_.endFrame();
+            backend_.setClearColor(1.0f, 1.0f, 1.0f, 1.0f);
+            rgba = backend_.readbackRgba8();
+            auto e = backend_.extent();
+            w = e.width; h = e.height;
+            return !rgba.empty();
+        };
+    VectorRenderer vr{std::move(measure), std::move(rasterize),
+                      plot::Extent2D{ext.width, ext.height}};
+    BoundsCanvas probe([this](std::string_view s, float sc) {
+        auto m = gpu().text().measureText(s, sc);
+        return text::TextMeasure{m.width, m.height, m.ascent};
+    });
+    vr.render(figure, probe);
+    if (probe.empty) return std::nullopt;
+    return std::array{probe.x0, probe.y0, probe.x1, probe.y1};
+}
 
 bool Renderer::savefigVector(plot::Figure& figure,
                              const std::filesystem::path& path,

@@ -433,6 +433,9 @@ void LinePlot::drawMarkersAtPoints(render::Cmd& cmd,
                                    const Axes& axes, Rect2D rect,
                                    const MarkerFx* fx) {
     if (series_.size <= 0 || series_.marker == MarkerStyle::None) return;
+    // series_.size is in points (mpl markersize) — convert at the
+    // effective render dpi.
+    const float sizePx = series_.size * axes.dpi() / 72.0f;
     auto eff = clipRect(rect, r.gpu().extent());
     Rect2D clip{eff.x, eff.y, eff.width, eff.height};
     Point2D off = fx ? fx->offset : Point2D{0.0f, 0.0f};
@@ -471,10 +474,10 @@ void LinePlot::drawMarkersAtPoints(render::Cmd& cmd,
     if (fx && fx->edge) edge = *fx->edge;
     if (series_.markerPath) {
         drawMarkersPx(r, cmd, clip, px, markerGeom(*series_.markerPath),
-                      series_.size, lineC, mew, face, edge);
+                      sizePx, lineC, mew, face, edge);
     } else if (!series_.markerTex.empty()) {
         drawTexMarkersPx(r, cmd, clip, px, series_.markerTex,
-                         fx && fx->face ? *fx->face : lineC, series_.size);
+                         fx && fx->face ? *fx->face : lineC, sizePx);
     } else if (series_.marker != MarkerStyle::None) {
         auto g = markerGeom(series_.marker, series_.markerNumsides,
                             series_.markerAngle);
@@ -490,7 +493,7 @@ void LinePlot::drawMarkersAtPoints(render::Cmd& cmd,
                 static_cast<float>(series_.markerFill),
                 static_cast<float>(series_.markerNumsides),
                 series_.markerAngle};
-        drawMarkersPx(r, cmd, clip, px, g, series_.size, lineC,
+        drawMarkersPx(r, cmd, clip, px, g, sizePx, lineC,
                       mew, face, edge, {}, {}, sdf);
     }
 }
@@ -568,7 +571,8 @@ void LinePlot::emitVector(render::VectorCanvas& c, const Axes& axes,
         MarkerGeom g = mg;
         if (!markerFilled && !face) g.filled = false;
         for (auto p : mpx)
-            emitMarkerPx(c, {p.x + off.x, p.y + off.y}, g, series_.size,
+            emitMarkerPx(c, {p.x + off.x, p.y + off.y}, g,
+                         series_.size * kPtPx,
                          pen.color, ew,
                          face ? face : faceOv,
                          edge ? edge : edgeOv);
@@ -617,10 +621,11 @@ void LinePlot::emitVector(render::VectorCanvas& c, const Axes& axes,
         if (drawMarkers && !series_.markerTex.empty()) {
             normalLine();
             auto uni = text::mathTextToUnicode(series_.markerTex);
-            const float halfW = series_.size * 0.3f * float(uni.size());
+            const float texSz = series_.size * kPtPx;
+            const float halfW = texSz * 0.3f * float(uni.size());
             for (auto p : mpx)
-                c.text({p.x - halfW, p.y + series_.size * 0.35f},
-                       uni, series_.size, pen.color);
+                c.text({p.x - halfW, p.y + texSz * 0.35f},
+                       uni, texSz, pen.color);
             return;
         }
         normalAll();

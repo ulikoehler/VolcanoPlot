@@ -3,6 +3,8 @@
 #include "volcano/core/CommandBuffer.hpp"
 
 #include <stdexcept>
+#include <algorithm>
+#include <format>
 
 namespace volcano::core {
 
@@ -27,7 +29,13 @@ Buffer::Buffer(VmaAllocator allocator, const BufferDesc& desc)
     : allocator_(allocator), size_(desc.size) {
     VkBufferCreateInfo bci{};
     bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bci.size = desc.size;
+    // Vulkan requires VkBufferCreateInfo::size > 0 — a zero-size buffer
+    // creation fails validation (and on some drivers crashes
+    // vmaCreateBuffer). Empty datasets (e.g. a scatter with zero points)
+    // are legitimate at the plot layer, so clamp the allocation to a
+    // minimal footprint; the logical size_ stays 0 and nothing ever
+    // draws or copies from it.
+    bci.size = std::max<VkDeviceSize>(desc.size, 4);
     bci.usage = static_cast<VkBufferUsageFlags>(usageToFlags(desc.usage));
     bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
@@ -79,6 +87,14 @@ Buffer& Buffer::operator=(Buffer&& o) noexcept {
 
 void Buffer::upload(vk::Device device, vk::Queue queue, vk::CommandPool pool,
                     std::span<const std::byte> data) {
+    if (data.size() > size_) {
+        throw std::runtime_error(std::format(
+            "Buffer::upload: {} bytes exceed buffer size {}", data.size(),
+            size_));
+    }
+    // memcpy with a null/zero-length source is UB by the letter of the
+    // standard; an empty upload is a no-op anyway.
+    if (data.empty()) return;
     if (mapped_) {
         std::memcpy(mapped_, data.data(), data.size());
         return;

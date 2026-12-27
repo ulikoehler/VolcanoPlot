@@ -82,3 +82,7 @@ web/dist/
 
 # WebGPU comparison gallery output (scripts/generate_webgallery.py)
 /web/gallery/
+
+# Python bytecode
+__pycache__/
+*.pyc

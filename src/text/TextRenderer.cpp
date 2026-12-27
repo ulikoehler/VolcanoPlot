@@ -427,7 +427,8 @@ TextRenderer::measureText(std::string_view text, float scale,
         start = nl + 1;
     }
     float height = ascent + descent + (lines - 1) * lineH;
-    return {maxWidth * scale, height * scale, ascent * scale};
+    return {maxWidth * scale, height * scale, ascent * scale,
+            (lines - 1) * lineH * scale};
 }
 
 TextRenderer::TextRenderer() = default;
@@ -1130,6 +1131,9 @@ void TextRendererVk::draw(render::Cmd& cmdRef, plot::Rect2D rect,
     // Convert vertices, applying scale and rotation around the text
     // origin (x, y). Glyph bitmaps are the fixed 16px reference size;
     // `scale` stretches the quads (GPU-side upsampling).
+    // mpl rotation semantics: positive angles rotate counterclockwise
+    // visually. Screen space is y-down, so visual CCW maps an offset
+    // (dx, dy) to (dx·cosθ + dy·sinθ, −dx·sinθ + dy·cosθ).
     auto* dstVerts = static_cast<TextVertex*>(scratchVB_.mappedData()) + vbOffset_ / sizeof(TextVertex);
     float cosR = std::cos(rotation) * scale;
     float sinR = std::sin(rotation) * scale;
@@ -1140,8 +1144,8 @@ void TextRendererVk::draw(render::Cmd& cmdRef, plot::Rect2D rect,
         // Scale + rotate (px, py) around origin (x, y).
         float dx = px - x;
         float dy = py - y;
-        dstVerts[i].x = x + dx * cosR - dy * sinR;
-        dstVerts[i].y = y + dx * sinR + dy * cosR;
+        dstVerts[i].x = x + dx * cosR + dy * sinR;
+        dstVerts[i].y = y - dx * sinR + dy * cosR;
         dstVerts[i].u = sv.uv[0];
         dstVerts[i].v = sv.uv[1];
         // glyb color is RGBA8 packed as uint32.

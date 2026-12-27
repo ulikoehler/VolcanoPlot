@@ -56,8 +56,11 @@ void ErrorbarPlot::buildErrorSegments() {
     if (xSpan <= 0) xSpan = 1;
     if (ySpan <= 0) ySpan = 1;
     // Arrowhead half-extent for lim markers (data-space approximation).
-    float xCapData = cfg_.capSize * xSpan / 256.0f;
-    float yCapData = cfg_.capSize * ySpan / 256.0f;
+    // capSize is in points — convert to px for the 256px-axes heuristic.
+    const float capPx =
+        cfg_.capSize * (owner() ? owner()->dpi() : 72.0f) / 72.0f;
+    float xCapData = capPx * xSpan / 256.0f;
+    float yCapData = capPx * ySpan / 256.0f;
 
     bool hasXerr = !cfg_.xerr.empty() ||
                    (!cfg_.xerrLower.empty() && !cfg_.xerrUpper.empty());
@@ -176,7 +179,7 @@ void ErrorbarPlot::prepare(render::Renderer& r) {
         std::vector<float> sizes;
         pts.reserve(x_.size());
         colors.resize(x_.size(), cfg_.markerColor);
-        sizes.resize(x_.size(), cfg_.markerSize);
+        sizes.resize(x_.size(), cfg_.markerSize * kPtPx);
         for (size_t i = 0; i < x_.size(); ++i)
             pts.push_back({x_[i], y_[i]});
         pointRenderer_->upload(std::span{pts.data(), pts.size()},
@@ -189,7 +192,7 @@ void ErrorbarPlot::prepare(render::Renderer& r) {
                           const std::vector<Point2D>& pts) {
         if (pts.empty()) return;
         std::vector<Color> colors(pts.size(), cfg_.errorbarColor);
-        std::vector<float> sizes(pts.size(), cfg_.capSize);
+        std::vector<float> sizes(pts.size(), cfg_.capSize * kPtPx);
         pr->upload(std::span{pts.data(), pts.size()},
                    std::span{colors.data(), colors.size()},
                    std::span{sizes.data(), sizes.size()});
@@ -269,10 +272,10 @@ void ErrorbarPlot::emitVector(render::VectorCanvas& c, const Axes& axes,
     // Caps as '_' / '|' markers (px-exact, like mpl).
     if (cfg_.drawCaps) {
         auto gy = markerGeom(MarkerStyle::HLine);
-        emitMarkerAt(c, toPx, capYPoints_, gy, cfg_.capSize,
+        emitMarkerAt(c, toPx, capYPoints_, gy, cfg_.capSize * kPtPx,
                      cfg_.errorbarColor);
         auto gx = markerGeom(MarkerStyle::VLine);
-        emitMarkerAt(c, toPx, capXPoints_, gx, cfg_.capSize,
+        emitMarkerAt(c, toPx, capXPoints_, gx, cfg_.capSize * kPtPx,
                      cfg_.errorbarColor);
     }
     // Markers.
@@ -280,7 +283,8 @@ void ErrorbarPlot::emitVector(render::VectorCanvas& c, const Axes& axes,
         std::vector<Point2D> pts(x_.size());
         for (size_t i = 0; i < x_.size(); ++i) pts[i] = {x_[i], y_[i]};
         auto g = markerGeom(MarkerStyle::Circle);
-        emitMarkerAt(c, toPx, pts, g, cfg_.markerSize, cfg_.markerColor);
+        emitMarkerAt(c, toPx, pts, g, cfg_.markerSize * kPtPx,
+                     cfg_.markerColor);
     }
 }
 

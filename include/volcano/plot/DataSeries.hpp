@@ -63,7 +63,10 @@ struct Series2D {
     }
     /// True while the color is the auto/cycle sentinel.
     [[nodiscard]] bool hasAutoColor() const { return color.a == 0; }
-    float size = 6.0f;          // marker size in pixels
+    /// mpl `markersize` in points (rcParam lines.markersize = 6).
+    /// Converted to pixels at render time via the effective dpi,
+    /// so savefig(dpi=...) scales markers like matplotlib.
+    float size = 6.0f;
     MarkerStyle marker = MarkerStyle::None;  // mpl plot() default: none
     MarkerFill markerFill = MarkerFill::Full;
     int markerNumsides = 5;     ///< for Polygon/StarN/AsteriskN/CircledN

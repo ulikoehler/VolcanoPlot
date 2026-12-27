@@ -1,6 +1,7 @@
 // volcano/render/Renderer.hpp — top-level renderer orchestrating all primitives
 #pragma once
 
+#include <array>
 #include <volcano/backend/IBackend.hpp>
 #include <volcano/render/Cmd.hpp>
 #include <volcano/render/GpuServices.hpp>
@@ -171,7 +172,21 @@ private:
     /// subplot row/column group by writing Axes::xLabelShiftPx/yLabelShiftPx.
     void alignAxesLabels(plot::Figure& figure);
 
+    /// Union bounds of all drawn content at the current backend extent,
+    /// including geometry overflowing the canvas — shared by the raster
+    /// and vector bbox_inches="tight" paths. [x0, y0, x1, y1] in canvas
+    /// pixels; nullopt when nothing would be drawn.
+    std::optional<std::array<float, 4>> measureContentBounds(
+        plot::Figure& figure);
+
     backend::IBackend& backend_;
+    /// bbox_inches="tight" raster expansion: when set, layout runs at
+    /// the original canvas extent even though the framebuffer is
+    /// larger, and every axes rect is translated by tightShiftPx so
+    /// overflow content lands inside the expanded frame (mpl tight
+    /// bbox translates artists; it does not rescale the layout).
+    std::optional<plot::Extent2D> tightLayoutExtent_;
+    plot::Point2D tightShiftPx_{0.0f, 0.0f};
     /// mpl mathtext.fontset — set from figure.style().mathFontset at the
     /// top of every frame; consumed by drawRichText/measureRichText.
     text::MathFontset mathFontset_ = text::MathFontset::DejaVuSans;
@@ -276,6 +291,9 @@ private:
         float lineWidthPt = 0.0f;  ///< LegendHandle::lineWidthPt
         /// LegendHandle::edgeColor — marker edge ring (alpha 0 = none).
         plot::Color edgeColor = plot::Color::transparent();
+        /// LegendHandle::markerShape — mpl marker shape for the handle
+        /// markers (None → generic discs).
+        plot::MarkerStyle markerShape = plot::MarkerStyle::None;
     };
     /// Measured legend layout (mpl VPacker/HPacker packing).
     struct LegendLayout {

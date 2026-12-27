@@ -25,10 +25,10 @@ struct ErrorbarConfig {
     /// mpl `ecolor=None` resolves to the line color — default matches
     /// `color`. (The Python binding resolves the fallback per call.)
     Color errorbarColor = Color::fromRgba8(31, 119, 180, 255);
-    float markerSize = 6.0f;       ///< marker size in pixels
-    float lineWidth = 1.5f;        ///< connecting line width
-    float errorbarWidth = 1.0f;    ///< error bar line width
-    float capSize = 0.0f;          ///< cap width in pixels (data units)
+    float markerSize = 6.0f;       ///< marker size in points (mpl markersize)
+    float lineWidth = 1.5f;        ///< connecting line width in points
+    float errorbarWidth = 1.0f;    ///< error bar line width in points
+    float capSize = 0.0f;          ///< cap width in points (mpl capsize)
     bool drawLine = true;          ///< draw connecting line between points
     bool drawMarker = true;        ///< draw markers at each point
     /// mpl `errorbar.capsize` defaults to 0 — no caps.

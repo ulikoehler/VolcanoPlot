@@ -161,8 +161,9 @@ public:
     void text(Point2D base, std::string_view utf8, float sizePx,
               Color color, float rot) override {
         if (utf8.empty()) return;
-        // rot: radians CW-positive in Y-down — same as SVG rotate(deg).
-        float deg = rot * 180.0f / float(M_PI);
+        // rot: radians CCW-positive (mpl). SVG rotate(deg) turns CW in
+        // its y-down frame — negate for the visual mpl direction.
+        float deg = -rot * 180.0f / float(M_PI);
         body_ += "<text x=\"" + num(base.x) + "\" y=\"" + num(base.y)
                + "\" font-family=\"DejaVu Sans\" font-size=\""
                + num(sizePx) + "\" fill=\"" + cssColor(color)
@@ -462,10 +463,10 @@ public:
     void text(Point2D base, std::string_view utf8, float sizePx,
               Color color, float rot) override {
         if (utf8.empty()) return;
-        // rot: radians CW-positive in Y-down. In the y-flipped user space
-        // `rotate(deg)` turns the baseline the same way; the inner
+        // rot: radians CCW-positive (mpl). In the y-flipped user space
+        // `rotate(deg)` turns CW visually — negate; the inner
         // `1 -1 scale` un-mirrors glyph shapes around the baseline.
-        float deg = rot * 180.0f / float(M_PI);
+        float deg = -rot * 180.0f / float(M_PI);
         body_ += "gsave /Helvetica findfont " + num(sizePx)
             + " scalefont setfont " + pdfColor(color) + " setrgbcolor\n"
             + num(base.x) + " " + num(base.y) + " translate "
@@ -572,12 +573,12 @@ public:
     void text(Point2D base, std::string_view utf8, float sizePx,
               Color color, float rot) override {
         if (utf8.empty()) return;
-        // rot: radians CW-positive in Y-down → pgf rotate is CCW in y-up
-        // → negate (and convert to degrees).
+        // rot: radians CCW-positive (mpl); pgf rotate is CCW in its
+        // y-up frame — the same visual direction, no negation.
         body_ += colorCmd(color, "text")
             + "\\pgftext[base,left,at={\\pgfpoint{" + num(base.x * kPt)
             + "pt}{" + num((h_ - base.y) * kPt) + "pt}}";
-        if (rot != 0.0f) body_ += ",rotate=" + num(-rot * 180.0f / float(M_PI));
+        if (rot != 0.0f) body_ += ",rotate=" + num(rot * 180.0f / float(M_PI));
         body_ += "]{\\fontsize{" + num(sizePx * kPt) + "}{"
             + num(sizePx * kPt * 1.2f) + "}\\selectfont "
             + pgfEscape(utf8) + "}\n";

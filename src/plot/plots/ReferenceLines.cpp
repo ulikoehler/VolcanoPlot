@@ -122,26 +122,29 @@ void AxLine::contributeToAutoscale(Viewport& v) const {
 // AxhSpan
 // ═══════════════════════════════════════════════════════════════════════════
 
-void AxhSpan::prepare(render::Renderer& r) {
-    if (!renderer_) renderer_ = r.gpu().createFillRenderer();
-    // Filled rectangle from (-inf, y1) to (+inf, y2).
-    float lo = std::min(y1_, y2_);
-    float hi = std::max(y1_, y2_);
-    Point2D verts[] = {
-        {-kAxisSpan, lo}, {kAxisSpan, lo}, {-kAxisSpan, hi},
-        {kAxisSpan, lo}, {kAxisSpan, hi}, {-kAxisSpan, hi}
-    };
-    Color colors[6] = {color_, color_, color_, color_, color_, color_};
-    renderer_->upload(std::span{verts, 6}, std::span{colors, 6});
+void AxhSpan::prepare(render::Renderer& /*r*/) {
     prepared_ = true;
 }
 
 void AxhSpan::draw(render::Cmd& cmd, render::Renderer& r,
                    const Axes& axes, Rect2D rect) {
     if (!prepared_) return;
-    Transform2D t = axes.transform();
+    // mpl axhspan: y in data coords, x spanning the full axes width.
+    // A finite data-space x extent (the old kAxisSpan trick) fails for
+    // large data coordinates — e.g. datetime ordinals (~7.4e5) leave
+    // the band entirely off-screen. Draw in pixel space like AxhLine:
+    // data y → pixel y, x across the axes rect, scissor-clipped.
+    float pa = rect.y +
+        (1.0f - axes.dataToFraction({0.0f, std::min(y1_, y2_)}).y) *
+            float(rect.height);
+    float pb = rect.y +
+        (1.0f - axes.dataToFraction({0.0f, std::max(y1_, y2_)}).y) *
+            float(rect.height);
+    Rect2D band{static_cast<float>(rect.x), pb,
+                static_cast<float>(rect.width), pa - pb};
     Rect2D vrect = clipRectVk(rect, r.gpu().extent());
-    renderer_->draw(cmd, vrect, t);
+    r.gpu().spine().drawFilledRect(cmd, vrect, r.gpu().extent(), band,
+                                   color_);
 }
 
 void AxhSpan::contributeToAutoscale(Viewport& v) const {
@@ -153,26 +156,27 @@ void AxhSpan::contributeToAutoscale(Viewport& v) const {
 // AxvSpan
 // ═══════════════════════════════════════════════════════════════════════════
 
-void AxvSpan::prepare(render::Renderer& r) {
-    if (!renderer_) renderer_ = r.gpu().createFillRenderer();
-    // Filled rectangle from (x1, -inf) to (x2, +inf).
-    float lo = std::min(x1_, x2_);
-    float hi = std::max(x1_, x2_);
-    Point2D verts[] = {
-        {lo, -kAxisSpan}, {hi, -kAxisSpan}, {lo, kAxisSpan},
-        {hi, -kAxisSpan}, {hi, kAxisSpan}, {lo, kAxisSpan}
-    };
-    Color colors[6] = {color_, color_, color_, color_, color_, color_};
-    renderer_->upload(std::span{verts, 6}, std::span{colors, 6});
+void AxvSpan::prepare(render::Renderer& /*r*/) {
     prepared_ = true;
 }
 
 void AxvSpan::draw(render::Cmd& cmd, render::Renderer& r,
                    const Axes& axes, Rect2D rect) {
     if (!prepared_) return;
-    Transform2D t = axes.transform();
+    // mpl axvspan: x in data coords, y spanning the full axes height.
+    // Pixel-space for the same reason as AxhSpan (datetime ordinals
+    // exceed any finite data-space span).
+    float pa = rect.x +
+        axes.dataToFraction({std::min(x1_, x2_), 0.0f}).x *
+            float(rect.width);
+    float pb = rect.x +
+        axes.dataToFraction({std::max(x1_, x2_), 0.0f}).x *
+            float(rect.width);
+    Rect2D band{pa, static_cast<float>(rect.y), pb - pa,
+                static_cast<float>(rect.height)};
     Rect2D vrect = clipRectVk(rect, r.gpu().extent());
-    renderer_->draw(cmd, vrect, t);
+    r.gpu().spine().drawFilledRect(cmd, vrect, r.gpu().extent(), band,
+                                   color_);
 }
 
 void AxvSpan::contributeToAutoscale(Viewport& v) const {

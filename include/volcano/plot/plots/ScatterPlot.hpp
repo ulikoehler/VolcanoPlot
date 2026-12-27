@@ -50,6 +50,8 @@ public:
     // edgecolor and linewidth (e.g. classic mode's force_edgecolor).
     [[nodiscard]] std::vector<LegendHandle> legendEntries() const override {
         LegendHandle h{label(), legendColor(), legendMarker()};
+        // mpl: the PathCollection handle inherits the scatter marker.
+        h.markerShape = series_.marker;
         if (series_.markerEdgeColor && series_.markerEdgeColor->a > 0.0f) {
             h.edgeColor = *series_.markerEdgeColor;
             h.lineWidthPt = series_.markerEdgeWidth;

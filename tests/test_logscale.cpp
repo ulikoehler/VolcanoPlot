@@ -307,7 +307,8 @@ TEST(LogClip, SemilogyScatterDropsNonPositiveMarkers) {
     Series2D series;
     series.points = {{0.5f, -1.0f}, {0.5f, 100.0f}};
     series.color = Color::blue();
-    series.size = 20.0f;
+    // 20px intent at the harness dpi (100) — Series2D.size is points.
+    series.size = 20.0f * 72.0f / 100.0f;
     cf.axes->semilogy();
     cf.axes->setXlim(0, 1);
     cf.axes->addPlot(std::make_unique<ScatterPlot>(series));

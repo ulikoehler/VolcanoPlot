@@ -619,7 +619,8 @@ std::vector<Point2D> connectionPath(Point2D a, Point2D b,
 }
 
 Point2D alignText(Point2D pos, HAlign ha, VAlign va,
-                  float width, float height, float ascent) {
+                  float width, float height, float ascent,
+                  float lastBaseline) {
     Point2D result = pos;
     // Horizontal alignment: adjust x so the text is aligned correctly.
     // The text renderer draws from (x, y) as the baseline-left origin.
@@ -634,7 +635,9 @@ Point2D alignText(Point2D pos, HAlign ha, VAlign va,
     //   text bottom = y - ascent + height = y + descent
     //   vertical center = y - ascent + height/2
     switch (va) {
-        case VAlign::Baseline: break;  // y is already the baseline
+        // mpl va='baseline': for multiline blocks the LAST line's
+        // baseline sits at the anchor (text.py offsety = ys[-1]).
+        case VAlign::Baseline: result.y -= lastBaseline; break;
         case VAlign::Top:      result.y += ascent; break;
         case VAlign::Center:   result.y += ascent - height * 0.5f; break;
         case VAlign::Bottom:   result.y += ascent - height; break;

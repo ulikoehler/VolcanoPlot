@@ -313,6 +313,17 @@ The regression test system has found and verified fixes for:
   the ticks. Replaced by `Renderer::drawGrid`, which strokes line meshes
   at the real `axisTicks`/`axisMinorTicks` positions via `strokePolyline`.
 
+## GPU-First Maxim
+
+- **Compute on the GPU by default, not the CPU.** Data-parallel work
+  (per-point/per-vertex transforms, size/color mapping, reductions)
+  belongs in shaders or GPU-side buffers. CPU-side per-element loops are
+  acceptable only for one-time scalar setup or genuinely sequential logic.
+- Individual aspects MAY offer a selectable CPU/GPU path (e.g. for
+  vector output or testing), but the GPU path must be the default.
+  When fixing bugs or adding features, prefer extending the GPU path
+  over adding CPU fallback work.
+
 ## Matplotlib Parity Rules
 
 - **Always consult the matplotlib source code** when determining

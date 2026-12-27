@@ -262,14 +262,15 @@ TEST(AnimationRender, BlitRestoresBackground) {
     // Static artist: blue point at (0.5, 0.8).
     Series2D stat;
     stat.color = Color::blue();
-    stat.size = 14.0f;
+    // 14px intent at the harness dpi (100) — Series2D.size is points.
+    stat.size = 14.0f * 72.0f / 100.0f;
     stat.points = {{0.5f, 0.8f}};
     ax->addPlot(std::make_unique<ScatterPlot>(stat));
 
     // Animated artist: red point moving right each frame.
     Series2D animS;
     animS.color = Color::red();
-    animS.size = 14.0f;
+    animS.size = 14.0f * 72.0f / 100.0f;
     animS.points = {{0.1f, 0.5f}};
     ax->addPlot(std::make_unique<ScatterPlot>(animS));
     auto* plotPtr = dynamic_cast<ScatterPlot*>(&*ax->plots().back());

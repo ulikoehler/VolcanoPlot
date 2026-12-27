@@ -52,7 +52,10 @@ void addMarker(CraftedFigure& cf, MarkerStyle m, float size = 24.0f,
     s.color = Color::black();
     s.marker = m;
     s.markerFill = fill;
-    s.size = size;
+    // `size` is the PIXEL intent the tests are calibrated against;
+    // Series2D.size is in points (mpl markersize), converted at render
+    // time with the figure dpi (100 here): pt = px * 72/100.
+    s.size = size * 72.0f / 100.0f;
     s.points.push_back({0.5f, 0.5f});
     cf.axes->addPlot(std::make_unique<ScatterPlot>(std::move(s)));
     cf.axes->setViewport({0, 1, 0, 1});

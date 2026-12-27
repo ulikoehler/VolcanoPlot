@@ -129,56 +129,6 @@ struct PathEffect {
     }
 };
 
-/// One legend entry (label + handle appearance). Plots with multiple
-/// legend items (e.g. per-series) produce several handles.
-struct LegendHandle {
-    std::string label;
-    Color color = Color::black();
-    LegendMarker marker = LegendMarker::Square;
-    /// Markers drawn on the handle (mpl numpoints/scatterpoints):
-    ///   -1 = auto — Circle → legend.scatterpoints, others → none
-    ///   -2 = legend.numpoints (plots set this when the artist carries
-    ///        markers, e.g. a marked Line2D)
-    ///   >=0 = explicit count.
-    int points = -1;
-    /// Handle segment width in points (mpl: the handle is drawn with the
-    /// artist's own linewidth). 0 → renderer default.
-    float lineWidthPt = 0.0f;
-    /// Marker edge ring color (mpl: PathCollection legend markers copy
-    /// the collection's edgecolor/linewidth — e.g. classic mode's
-    /// force_edgecolor). Alpha 0 → no ring.
-    Color edgeColor = Color::transparent();
-};
-
-/// Default color cycle (matplotlib's "tab10" palette).
-/// Used by "C0"–"C9" color strings and for automatic plot coloring.
-class ColorCycle {
-public:
-    /// Get the color at index i (wraps around modulo 10).
-    [[nodiscard]] static Color at(size_t i);
-    /// Number of colors in the default cycle.
-    static constexpr size_t size() { return 10; }
-};
-
-/// mpl `sticky_edges`: data-space values the autoscale margin must not
-/// cross (e.g. a bar's baseline at 0 keeps ylim from padding below it).
-struct StickyEdges { std::vector<float> x, y; };
-
-/// Axis range in data coordinates.
-struct Range {
-    float min = 0.0f;
-    float max = 1.0f;
-    [[nodiscard]] float span() const noexcept { return max - min; }
-    [[nodiscard]] bool valid() const noexcept { return max > min; }
-};
-
-/// 2D viewport in data coordinates.
-struct Viewport {
-    Range x{0,1};
-    Range y{0,1};
-    Range z{0,1}; // for 3D
-};
-
 /// Marker style for scatter plots. Codes mirror matplotlib's marker set;
 /// numeric codes are passed to the SDF marker shader as floats.
 enum class MarkerStyle {
@@ -229,6 +179,61 @@ enum class MarkerStyle {
 /// Marker fill style (matplotlib fillstyle).
 enum class MarkerFill {
     Full = 0, Left = 1, Right = 2, Bottom = 3, Top = 4, None = 5,
+};
+
+
+/// One legend entry (label + handle appearance). Plots with multiple
+/// legend items (e.g. per-series) produce several handles.
+struct LegendHandle {
+    std::string label;
+    Color color = Color::black();
+    LegendMarker marker = LegendMarker::Square;
+    /// Markers drawn on the handle (mpl numpoints/scatterpoints):
+    ///   -1 = auto — Circle → legend.scatterpoints, others → none
+    ///   -2 = legend.numpoints (plots set this when the artist carries
+    ///        markers, e.g. a marked Line2D)
+    ///   >=0 = explicit count.
+    int points = -1;
+    /// Handle segment width in points (mpl: the handle is drawn with the
+    /// artist's own linewidth). 0 → renderer default.
+    float lineWidthPt = 0.0f;
+    /// Marker edge ring color (mpl: PathCollection legend markers copy
+    /// the collection's edgecolor/linewidth — e.g. classic mode's
+    /// force_edgecolor). Alpha 0 → no ring.
+    Color edgeColor = Color::transparent();
+    /// mpl: Line2D legend handles inherit the line's marker shape —
+    /// the handle markers are drawn in this shape instead of generic
+    /// discs. MarkerStyle::None → legacy filled discs.
+    MarkerStyle markerShape = MarkerStyle::None;
+};
+
+/// Default color cycle (matplotlib's "tab10" palette).
+/// Used by "C0"–"C9" color strings and for automatic plot coloring.
+class ColorCycle {
+public:
+    /// Get the color at index i (wraps around modulo 10).
+    [[nodiscard]] static Color at(size_t i);
+    /// Number of colors in the default cycle.
+    static constexpr size_t size() { return 10; }
+};
+
+/// mpl `sticky_edges`: data-space values the autoscale margin must not
+/// cross (e.g. a bar's baseline at 0 keeps ylim from padding below it).
+struct StickyEdges { std::vector<float> x, y; };
+
+/// Axis range in data coordinates.
+struct Range {
+    float min = 0.0f;
+    float max = 1.0f;
+    [[nodiscard]] float span() const noexcept { return max - min; }
+    [[nodiscard]] bool valid() const noexcept { return max > min; }
+};
+
+/// 2D viewport in data coordinates.
+struct Viewport {
+    Range x{0,1};
+    Range y{0,1};
+    Range z{0,1}; // for 3D
 };
 
 /// Parse a single-character matplotlib marker spec ('o', '^', '<', ...).

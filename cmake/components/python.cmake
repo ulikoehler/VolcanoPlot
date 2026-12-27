@@ -22,6 +22,41 @@ FetchContent_MakeAvailable(pybind11)
 
 pybind11_add_module(volcanoplot
     ${CMAKE_CURRENT_SOURCE_DIR}/python/volcanoplot.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/animation.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/artist_api.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/axes.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/axis.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/cm.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/collections_mod.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/colorbar_class.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/colorbar_submod.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/colors.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/containers.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/contour.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/dates.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/events.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/figure.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/image.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/layout.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/legend.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/misc.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/offsetbox.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/patch_collection.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/patches_mod.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/path.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/patheffects.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/pyplot.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/sankey.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/scale.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/spines.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/submodules_b.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/table.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/text_artists.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/tick_artists.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/ticker.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/transforms.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/tri.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/groups/units.cpp
 )
 
 target_link_libraries(volcanoplot PRIVATE

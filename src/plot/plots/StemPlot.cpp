@@ -42,7 +42,11 @@ void StemPlot::buildGeometry() {
         if (config_.markers) {
             markerPoints_.push_back(top);
             markerColors_.push_back(config_.markerColor);
-            markerSizes_.push_back(config_.markerSize);
+            // markerSize is in points (mpl) — convert to px for
+            // the GPU point renderer / vector emit paths.
+            const float kPtPx = (owner() ? owner()->dpi() : 72.0f) /
+                                72.0f;
+            markerSizes_.push_back(config_.markerSize * kPtPx);
         }
     }
 
@@ -143,8 +147,8 @@ void StemPlot::emitVector(render::VectorCanvas& c, const Axes& axes,
     }
     if (config_.markers && !markerPoints_.empty()) {
         auto g = markerGeom(stemMarker(config_.markerStyle));
-        emitMarkerAt(c, toPx, markerPoints_, g, config_.markerSize,
-                     config_.markerColor);
+        emitMarkerAt(c, toPx, markerPoints_, g,
+                     config_.markerSize * kPtPx, config_.markerColor);
     }
 }
 
