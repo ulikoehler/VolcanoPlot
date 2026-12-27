@@ -1182,5 +1182,7 @@ EMSCRIPTEN_BINDINGS(volcanoplot) {
         +[](uint32_t slot) { S().backend.opGpu().mailboxDone(slot); });
     em::function("_vp_setMsdfText",
         +[](bool on) { text::setMsdfTextEnabled(on); });
+    em::function("_vp_atlasCacheReady",
+        +[]() { text::atlasCacheReady(); });
 }
 #endif // __EMSCRIPTEN__

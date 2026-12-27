@@ -69,9 +69,22 @@ triangles. Two atlas formats:
 - **MSDF RGBA** — opt-in via `vp.setMsdfText(true)` before first
   render (`fmt` code 3). The fragment shader takes `median(rgb) − 0.5`
   with `fwidth` AA — vector-crisp at any zoom. Costs a multi-second
-  one-time msdfgen pass (~200 glyphs) with no persistent cache, so it
-  is off by default. The Canvas2D fallback evaluates the same SDF per
-  pixel in `msdfGlyph()`.
+  one-time msdfgen pass (~200 glyphs), cached to IndexedDB via an
+  IDBFS mount at `/glyb-atlas-cache` (see below), so it is off by
+  default. The Canvas2D fallback evaluates the same SDF per pixel in
+  `msdfGlyph()`.
+
+### Glyph-atlas IndexedDB cache
+
+`createCanvas` mounts Emscripten's IDBFS at `/glyb-atlas-cache` and
+`syncfs(true)`-populates it from IndexedDB **before** the first render
+(awaited — the wasm glyph pass blocks the main thread, so an
+un-awaited populate could never finish before the atlas it serves).
+`GLYB_ATLAS_CACHE_DIR` points glyb's atlas save/load at the mount; on a
+cold cache the atlas is generated once and flushed with
+`syncfs(false)`, on warm cache `loadedFromDisk` skips msdfgen entirely
+(~10 s → ~1 s on the msdf demo). Without IndexedDB (node, privacy
+modes) the mount is skipped and atlases regenerate per session.
 
 SVG export bypasses the atlas entirely: `GlyphOutlines`/`DrawTextGlyphs`
 ops carry FreeType outline paths emitted when `setCollectGlyphRuns` is
@@ -110,5 +123,3 @@ The wasm module builds through the emscripten toolchain
   atlas with `document.fonts`/Canvas-measured metrics to cut wasm size.
 - **wasm64 / subgroups**: larger heaps and subgroup ops for future
   scaling; requires toolchain + feature-detection work.
-- **MSDF atlas persistence**: cache generated atlases in IndexedDB to
-  amortize the one-time msdfgen cost across sessions.

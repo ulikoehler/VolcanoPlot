@@ -46,7 +46,11 @@ target_link_options(volcanoplot_web PRIVATE
     -sMAXIMUM_MEMORY=4GB
     -sENVIRONMENT=web,node
     --bind
-    "-sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU32"
+    # FS: JS-side IDBFS mount for the glyph-atlas IndexedDB cache;
+    # HEAPU8/U32: existing zero-copy surfaces.
+    "-sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU32,FS"
+    # IDBFS backend → IndexedDB (atlas cache persistence).
+    "-lidbfs.js"
     # Font assets → MEMFS /fonts (TextRenderer searches /fonts on
     # Emscripten; no system font dirs exist in WASM).
     "--preload-file=${VOLCANO_ROOT}/dependencies/glyb/fonts/DejaVuSans.ttf@/fonts/DejaVuSans.ttf"

@@ -227,10 +227,15 @@ font_face* faceFor(font_face* primary, font_face* fallback, uint32_t cp) {
 /// the page for seconds. Call setMsdfTextEnabled(true) before the
 /// first render to switch the atlas to RGBA MSDF (fmt code 3).
 static std::atomic<bool> g_msdfText{false};
+/// Set by the web glue once the IDBFS-backed atlas cache has finished
+/// populating from IndexedDB — gates msdf_autoload so a half-populated
+/// mount can't be read. Native builds always autoload.
+static std::atomic<bool> g_atlasCacheReady{false};
 
 } // namespace
 
 void setMsdfTextEnabled(bool on) { g_msdfText = on; }
+void atlasCacheReady() { g_atlasCacheReady = true; }
 
 namespace {
 
@@ -247,7 +252,11 @@ public:
         // the fragment shader) instead of the grayscale bitmap atlas.
 #ifdef __EMSCRIPTEN__
         msdf_enabled = g_msdfText.load();
-        msdf_autoload = false;   // no on-disk cache under Emscripten
+        // IDBFS-backed atlas cache: the web glue mounts IndexedDB at
+        // /glyb-atlas-cache and flips g_atlasCacheReady once populated.
+        // Until then autoload stays off — same as no cache.
+        msdf_autoload = g_atlasCacheReady.load();
+        setenv("GLYB_ATLAS_CACHE_DIR", "/glyb-atlas-cache", 0);
 #else
         msdf_enabled = true;
         // Persist the MSDF atlas to the user cache dir — regenerating
@@ -270,7 +279,15 @@ public:
         if (ai == faceAtlasMap.end())
             ai = faceAtlasMap.insert(faceAtlasMap.end(),
                 std::make_pair(face, std::vector<font_atlas*>()));
-        if (face && msdf_enabled && msdf_autoload && ai->second.empty()) {
+#ifdef __EMSCRIPTEN__
+        // The IDBFS populate is async and finishes after this manager's
+        // ctor ran — read readiness at atlas-creation time, not the
+        // ctor-latched msdf_autoload member.
+        const bool autoload = g_atlasCacheReady.load();
+#else
+        const bool autoload = msdf_autoload;
+#endif
+        if (face && msdf_enabled && autoload && ai->second.empty()) {
             atlas->load(this, face);
             importAtlas(atlas.get());
         }

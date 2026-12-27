@@ -162,6 +162,13 @@ interface VolcanoModule {
     _vp_quiverkey(a: number, x: number, y: number, u: number,
                   quiverHandle: number, label: string): number;
     _vp_setMsdfText(on: number): void;
+    _vp_atlasCacheReady(): void;
+    FS?: {
+        mkdir(path: string): void;
+        mount(fs: unknown, opts: object, mountpoint: string): void;
+        syncfs(populate: boolean, cb: (err?: unknown) => void): void;
+        filesystems?: Record<string, unknown>;
+    };
     HEAPU8: Uint8Array<ArrayBuffer>;
 }
 export type OffloadMode = 'auto' | 'gpu' | 'cpu';
@@ -172,6 +179,49 @@ export type OffloadKey = 'stroking' | 'dashes' | 'contours' | 'binning'
     | 'stats' | 'xform' | 'barbs' | 'polyfill' | 'detrend';
 
 type ModuleFactory = (opts?: unknown) => Promise<VolcanoModule>;
+
+/** Mount the glyph-atlas cache on IDBFS (IndexedDB) once per module and
+ * populate it, then tell wasm autoload may proceed. Without IndexedDB
+ * (node, privacy modes) this is a no-op and atlases regenerate per
+ * session — same as before. */
+const atlasCachePromises = new WeakMap<VolcanoModule, Promise<void>>();
+function ensureAtlasCache(mod: VolcanoModule): Promise<void> {
+    let p = atlasCachePromises.get(mod);
+    if (!p) {
+        p = (async () => {
+            try {
+                const FS = mod.FS;
+                const IDBFS = FS?.filesystems?.IDBFS;
+                if (!FS || !IDBFS) return;
+                FS.mkdir('/glyb-atlas-cache');
+                FS.mount(IDBFS, {}, '/glyb-atlas-cache');
+                // syncfs reports failure via the callback, not a throw —
+                // without IndexedDB (node, privacy modes) we must NOT mark
+                // the cache ready or wasm would autoload from an empty mount.
+                // The populate MUST be awaited before the first render: the
+                // wasm glyph pass blocks the main thread, so IDB callbacks
+                // can't run while it regenerates — an un-awaited populate
+                // would never finish before the atlas it was meant to serve.
+                // Timeout guards against a hung IndexedDB; on expiry we
+                // proceed without the cache (same as no IndexedDB) and do
+                // NOT mark ready — autoload must only run on a fully
+                // populated mount.
+                let populated = false;
+                await Promise.race([
+                    new Promise<void>((res, rej) =>
+                        FS.syncfs(true, (e) => {
+                            populated = !e;
+                            e ? rej(e) : res();
+                        })),
+                    new Promise<void>((res) => setTimeout(res, 10_000)),
+                ]);
+                if (populated) mod._vp_atlasCacheReady();
+            } catch { /* no IndexedDB — regenerate each session */ }
+        })();
+        atlasCachePromises.set(mod, p);
+    }
+    return p;
+}
 
 export class VolcanoCanvas {
     private interp: Interpreter | Canvas2DInterpreter;
@@ -291,8 +341,9 @@ export class VolcanoCanvas {
 
     /** Opt-in MSDF glyph atlas (WebGPU + Canvas2D fallback): crisper
      * vector-like text at any zoom. Costs a multi-second one-time
-     * glyph-generation pass in wasm (no persistent cache). Call before
-     * the first render; native builds always use MSDF. */
+     * glyph-generation pass in wasm, cached to IndexedDB afterwards
+     * when available. Call before the first render; native builds
+     * always use MSDF. */
     setMsdfText(on: boolean) { this.mod._vp_setMsdfText(on ? 1 : 0); }
 
     /** Render an animated frame sequence and encode it to a video
@@ -989,5 +1040,9 @@ export async function createCanvas(
         locateFile: (p: string) =>
             new URL(p, import.meta.resolve('./volcanoplot.js')).href,
     });
+    // Populate the IndexedDB atlas cache BEFORE any render: the wasm
+    // glyph pass blocks the main thread, so an un-awaited populate
+    // could never finish before the atlas it was meant to serve.
+    await ensureAtlasCache(mod);
     return new VolcanoCanvas(mod, canvas, device, gpuCtx, adapter);
 }

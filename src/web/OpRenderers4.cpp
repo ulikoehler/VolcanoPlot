@@ -1,4 +1,7 @@
 // src/web/OpRenderers4.cpp — grid3D stub + op text renderer (v1 stub)
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 #include "OpGpuServices.hpp"
 #include "OpCmd.hpp"
 #include "OpPayloads.hpp"
@@ -28,12 +31,19 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <mutex>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
-// glyb font.h doesn't include its own std deps — satisfy them first.
+// glyb headers don't include their own std deps — satisfy them first,
+// in the same order as src/text/TextRenderer.cpp.
+#include "binpack.h"
+#include "utf8.h"
+#include "image.h"
+#include "draw.h"
 #include "font.h"  // glyb font_face::font_id for glyph op records
+#include "glyph.h" // font_atlas (loadedFromDisk/save) for atlas persist
 
 namespace volcano::web {
 
@@ -131,6 +141,20 @@ public:
         prepareAtlasGlyphs();
         uploadAtlas();
         atlasDirty_ = false;
+        // Persist a freshly generated MSDF atlas to the IDBFS cache so
+        // the next session skips msdfgen entirely (native does the same
+        // via $XDG_CACHE_HOME/glyb). Saved once per session; atlases
+        // restored from the cache aren't re-saved.
+        if (!atlasSaved_ && fontManager_->msdf_enabled && fontFace_) {
+            atlasSaved_ = true;
+            if (auto* atlas = fontManager_->getCurrentAtlas(fontFace_);
+                atlas && !atlas->loadedFromDisk) {
+                atlas->save(fontManager_.get(), fontFace_);
+                // Flush the IDBFS mount to IndexedDB (no-op when the
+                // cache isn't mounted).
+                EM_ASM(if (typeof FS !== 'undefined') FS.syncfs(false, function(){}));
+            }
+        }
     }
     void resetScratch() override { emittedOutlines_.clear(); }
     void syncAtlas() override {
@@ -263,6 +287,7 @@ private:
     OpGpuServices* s_;
     uint32_t atlasTex_ = 0;
     int atlasW_ = 0, atlasH_ = 0;
+    bool atlasSaved_ = false;
     std::vector<float> quads_;
     std::vector<PGlyphRun> glyphRunsOut_;
     std::string outlineBlob_;
