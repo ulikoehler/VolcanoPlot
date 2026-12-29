@@ -1,5 +1,5 @@
 """#9 uploaded-series cache: identical point data plotted into
-same-size figures (NoxecoPlot's per-language variants) must upload
+same-size figures (per-language figure variants) must upload
 to the GPU once — the second figure binds the shared VkBuffer.
 """
 import numpy as np

@@ -78,7 +78,7 @@ when absent.
 
 Params are padded to 5 slots per curve; `lmParamCount(model)` returns
 the live count. Models 0–2 are endpoint-anchored (y0/yend/T taken from
-the curve's first/last points — the NoxecoLog depol family);
+the curve's first/last points — the depol-analysis family);
 models 3–7 predict `y` directly from raw `x`.
 
 | id | name | params | shape |
@@ -150,7 +150,7 @@ single-dispatch latency floor dominates. Note the CPU column is the
 serial `cpu::lmFit` reference — a multicore `ProcessPool` shrinks
 the margin roughly by core count, but `scipy.optimize.least_squares`
 per-curve overhead is far heavier than the C++ LM loop, so GPU should
-still win at NoxecoLog's thousands-of-curves scale.
+still win at production thousands-of-curves scale.
 
 ### `radix_sort` benchmark (RX 7800 XT, f64 keys + u32 payload, `scripts/bench_radix_sort.py`)
 

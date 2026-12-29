@@ -1,7 +1,7 @@
 // volcano/compute/Ops.hpp — data-parallel column transforms on GPU
 //
 // NATIVE BUILDS ONLY. SoA column operations aimed at frame-style
-// pipelines (NoxecoLog dfstage): median despike, range blank/clamp,
+// pipelines (frame-style ETL stages): median despike, range blank/clamp,
 // reductions, mask+compact, prefix scan, searchsorted/nearest-pick,
 // CRC64. All element counts are < 2^32.
 //
