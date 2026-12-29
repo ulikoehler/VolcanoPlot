@@ -48,6 +48,8 @@ void HeadlessBackend::createContext() {
                                           vk::CommandPoolCreateFlagBits::eResetCommandBuffer);
     ctx_.computePool = core::CommandPool(ctx_.device.handle(), ctx_.device.computeFamily(),
                                          vk::CommandPoolCreateFlagBits::eResetCommandBuffer);
+    ctx_.pipelineCache = std::make_shared<core::PipelineCache>(
+        ctx_.device.handle(), core::PipelineCache::defaultCacheFile());
 }
 
 void HeadlessBackend::createTargets() {

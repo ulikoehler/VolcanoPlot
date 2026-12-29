@@ -1,5 +1,7 @@
 // Helper module: 04_images_text
 #pragma once
+#include <cstdlib>
+#include <list>
 #include "03_fonts.hpp"
 namespace vpbind {
 /// mpl `norm=` arg: a Normalize object, a scale-name string
@@ -253,14 +255,41 @@ struct PyGpuBundle {
     std::unique_ptr<backend::IBackend> backend;
     std::unique_ptr<render::Renderer> renderer;
 };
+
+/// Maximum bundles kept alive in the pool (LRU eviction). Each bundle
+/// owns a backend + renderer + its pipelines, so the cap bounds GPU
+/// memory per process. `VOLCANO_GPU_BUNDLE_POOL` overrides the default.
+inline size_t gpuBundlePoolLimit() {
+    static const size_t limit = [] {
+        const char* e = std::getenv("VOLCANO_GPU_BUNDLE_POOL");
+        if (!e || !*e) return size_t{8};
+        char* end = nullptr;
+        const auto v = std::strtoull(e, &end, 10);
+        // 0 is a valid value: disables pooling (every checkin evicts).
+        if (end == e) return size_t{8};
+        return static_cast<size_t>(v);
+    }();
+    return limit;
+}
+
+/// Same-size figures share one bundle. The pool holds bundles strongly
+/// (bounded LRU): a bundle survives figure teardown so the *next* figure
+/// of that size skips backend/pipeline init entirely — the "no reload"
+/// path. Eviction only drops the pool's reference; figures still using a
+/// bundle keep it alive via their own shared_ptr.
 inline std::shared_ptr<PyGpuBundle> gpuBundleFor(uint32_t w,
                                                  uint32_t h) {
     static std::mutex mu;
-    static std::unordered_map<uint64_t, std::weak_ptr<PyGpuBundle>>
+    static std::list<uint64_t> lru;
+    static std::unordered_map<uint64_t, std::shared_ptr<PyGpuBundle>>
         pool;
     std::lock_guard lk(mu);
     const uint64_t key = (uint64_t(w) << 32) | h;
-    if (auto s = pool[key].lock()) return s;
+    if (auto it = pool.find(key); it != pool.end()) {
+        lru.remove(key);
+        lru.push_front(key);
+        return it->second;
+    }
     auto b = std::make_shared<PyGpuBundle>();
     backend::BackendDesc desc;
     desc.width = w;
@@ -269,7 +298,12 @@ inline std::shared_ptr<PyGpuBundle> gpuBundleFor(uint32_t w,
     b->backend =
         backend::createHeadlessBackend(desc, backend::sharedGpuContext());
     b->renderer = std::make_unique<render::Renderer>(*b->backend);
-    pool[key] = b;
+    pool.emplace(key, b);
+    lru.push_front(key);
+    while (pool.size() > gpuBundlePoolLimit()) {
+        pool.erase(lru.back());
+        lru.pop_back();
+    }
     return b;
 }
 } // namespace vpbind

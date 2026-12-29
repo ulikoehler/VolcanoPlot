@@ -9,7 +9,8 @@
 namespace volcano::plot {
 
 std::string Navigation::formatCoord(const Axes& ax, Point2D data) const {
-    (void)ax;
+    if (const std::string custom = ax.formatCoord(data.x, data.y);
+        !custom.empty()) return custom;
     return std::format("x={:.4g}, y={:.4g}", data.x, data.y);
 }
 

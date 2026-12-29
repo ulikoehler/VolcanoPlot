@@ -90,6 +90,7 @@ public:
     }
     [[nodiscard]] bool manualX() const noexcept { return manualX_; }
     [[nodiscard]] bool manualY() const noexcept { return manualY_; }
+    [[nodiscard]] bool manualZ() const noexcept { return manualZ_; }
 
     /// matplotlib set_xlim / set_ylim / xlim / ylim.
     void setXlim(float lo, float hi) { viewport_.x = {lo, hi}; manualX_ = true; touch(); }
@@ -131,6 +132,17 @@ public:
     /// mpl Axes3D z-margin (autoscale padding on the 3D box z axis).
     [[nodiscard]] float zMargin() const noexcept { return zMargin_; }
     void setZMargin(float m) { zMargin_ = m; touch(); }
+    /// matplotlib Axes3D.set_zscale/get_zscale.
+    void setZscale(AxisScale s) { zScale_ = std::move(s); touch(); }
+    void setZscale(std::string_view name);
+    [[nodiscard]] const AxisScale& zscale() const noexcept { return zScale_; }
+    [[nodiscard]] AxisScale& zscale() noexcept { return zScale_; }
+    /// matplotlib Axes3D z-limit helpers.
+    void setZlim(float lo, float hi) { viewport_.z = {lo, hi}; manualZ_ = true; touch(); }
+    [[nodiscard]] Range zlim() const { return viewport_.z; }
+    /// mpl sharez for 3D axes.
+    void shareZ(Axes& other);
+    [[nodiscard]] const std::vector<Axes*>& sharedZ() const { return shareZWith_; }
     /// mpl Axes.set_xmargin/set_ymargin — set one margin only.
     void setXMargin(float m) { marginX_ = m; }
     void setYMargin(float m) { marginY_ = m; }
@@ -273,6 +285,18 @@ public:
     }
     [[nodiscard]] AxisFurniture& xFurniture() noexcept { return xFurn_; }
     [[nodiscard]] AxisFurniture& yFurniture() noexcept { return yFurn_; }
+    /// matplotlib tick_params(labelbottom=..., labeltop=...).
+    void setXTickLabelsVisible(bool near, bool far) {
+        xFurn_.labelsNear = near;
+        xFurn_.labelsFar = far;
+        touch();
+    }
+    /// matplotlib tick_params(labelleft=..., labelright=...).
+    void setYTickLabelsVisible(bool near, bool far) {
+        yFurn_.labelsNear = near;
+        yFurn_.labelsFar = far;
+        touch();
+    }
     /// Legacy shims (secondary axes, tick_params bindings). Secondary
     /// axes also move the axis label (mpl _SecondaryAxis).
     void setXTicksTop(bool top) {
@@ -382,6 +406,19 @@ public:
     }
 
     // --- mpl Artist-level state on Axes ---
+    /// matplotlib Axes.format_coord/format_xdata/format_ydata/format_zdata hooks.
+    void setFormatCoord(std::function<std::string(float, float)> fn) {
+        formatCoordFn_ = std::move(fn); touch();
+    }
+    [[nodiscard]] std::string formatCoord(float x, float y) const {
+        return formatCoordFn_ ? formatCoordFn_(x, y) : std::string{};
+    }
+    void setFormatZData(std::function<std::string(float)> fn) {
+        formatZDataFn_ = std::move(fn); touch();
+    }
+    [[nodiscard]] std::string formatZData(float z) const {
+        return formatZDataFn_ ? formatZDataFn_(z) : std::string{};
+    }
     /// mpl `Axes.set_visible`: hides the entire axes — patch, spines,
     /// ticks, labels, and all artists (unlike set_axis_off which keeps
     /// artists).
@@ -974,6 +1011,11 @@ public:
     /// and reset labels, title, limits, scales, legend and margins to
     /// defaults. Position, subplot spec, projection and style are kept.
     void clear();
+    /// matplotlib Axes3D.mouse_init: reset/enable 3D mouse interaction.
+    void mouseInit(bool rotate = true) {
+        mouseRotationEnabled = rotate;
+        touch();
+    }
     /// mpl `ax.autoscale_view(tight=None, scalex=True, scaley=True)`:
     /// apply dataLim + margins (and sticky edges) to the view limits on
     /// axes whose autoscale flag is on, preserving axis inversion.
@@ -1067,19 +1109,19 @@ private:
                       -std::numeric_limits<float>::infinity()};
     /// Points merged via update_datalim (mpl: part of dataLim).
     std::optional<Viewport> manualLim_;
-    bool manualX_ = false, manualY_ = false;
+    bool manualX_ = false, manualY_ = false, manualZ_ = false;
     /// Autoscale padding fraction (matplotlib axes.xmargin/ymargin = 0.05).
     float marginX_ = 0.05f, marginY_ = 0.05f;
     /// mpl Axes3D zmargin — autoscale padding on the 3D box z axis.
     float zMargin_ = 0.05f;
-    AxisScale xScale_, yScale_;
+    AxisScale xScale_, yScale_, zScale_;
     Projection projection_;
     std::vector<float> rgrids_, thetagrids_;
     float rlabelPosition_ = 22.5f;  // mpl default rlabel_position
     float geoGridEndsDeg_ = 75.0f;  // mpl set_longitude_grid_ends default
     AspectMode aspect_ = AspectMode::Auto;
     Adjustable adjustable_ = Adjustable::Box;
-    std::vector<Axes*> shareXWith_, shareYWith_;
+    std::vector<Axes*> shareXWith_, shareYWith_, shareZWith_;
     std::optional<SecondaryAxis> secondaryX_, secondaryY_;
     AxisFurniture xFurn_, yFurn_;
     SpineSet spines_{};
@@ -1090,6 +1132,8 @@ private:
     bool visible_ = true;
     float zorder_ = 0.0f;
     std::optional<float> patchAlpha_;
+    std::function<std::string(float, float)> formatCoordFn_;
+    std::function<std::string(float)> formatZDataFn_;
     std::string gid_, url_, label_;
     std::optional<bool> snap_;
     bool rasterized_ = false, animated_ = false, mouseover_ = false;

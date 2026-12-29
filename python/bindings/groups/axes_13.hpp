@@ -58,6 +58,27 @@ inline void axes_013(py::class_<PyAxes>& cls_axes_1) {
                  py::arg("x"), py::arg("y"), py::arg("z"),
                  py::arg("color") = py::none(), py::arg("linewidth") = 1.5f,
                  py::arg("label") = "");
+    cls_axes_1.def("stem3d",
+                 [](PyAxes& a, const py::object& x, const py::object& y,
+                    const py::object& z, const py::object& color,
+                    float linewidth, float marker_size,
+                    const std::string& label) {
+                     auto xv = toFloats(x), yv = toFloats(y), zv = toFloats(z);
+                     auto vr = range3(xv, yv, zv);
+                     plot::Stem3DConfig cfg;
+                     if (auto c = parseColor(color); c.a > 0) cfg.color = c;
+                     cfg.lineWidth = linewidth;
+                     cfg.markerSize = marker_size;
+                     cfg.label = label;
+                     auto p = std::make_unique<plot::Stem3D>(
+                         std::move(xv), std::move(yv), std::move(zv),
+                         std::move(cfg));
+                     p->setCamera(cameraFor3D(a, vr));
+                     a.ax->addPlot(std::move(p));
+                 },
+                 py::arg("x"), py::arg("y"), py::arg("z"),
+                 py::arg("color") = py::none(), py::arg("linewidth") = 1.5f,
+                 py::arg("marker_size") = 6.0f, py::arg("label") = "");
     cls_axes_1.def("scatter3d",
                  [](PyAxes& a, const py::object& x, const py::object& y,
                     const py::object& z, const py::object& color, float s,

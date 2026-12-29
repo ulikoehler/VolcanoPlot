@@ -1,6 +1,7 @@
 // volcano/core/PipelineCache.cpp
 #include "volcano/core/PipelineCache.hpp"
 
+#include <cstdlib>
 #include <fstream>
 #include <vector>
 
@@ -19,6 +20,23 @@ std::vector<uint8_t> readFile(const std::filesystem::path& p) {
 }
 
 } // namespace
+
+std::filesystem::path PipelineCache::defaultCacheFile() {
+    std::filesystem::path dir;
+    if (const char* d = std::getenv("VOLCANO_CACHE_DIR"); d && d[0]) {
+        dir = d;
+    } else if (const char* x = std::getenv("XDG_CACHE_HOME"); x && x[0]) {
+        dir = std::filesystem::path(x) / "volcanoplot";
+    } else if (const char* h = std::getenv("HOME"); h && h[0]) {
+        dir = std::filesystem::path(h) / ".cache" / "volcanoplot";
+    } else {
+        return {};
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) return {};
+    return dir / "pipeline-cache.bin";
+}
 
 PipelineCache::PipelineCache(vk::Device device, const std::filesystem::path& cacheFile)
     : device_(device), file_(cacheFile) {

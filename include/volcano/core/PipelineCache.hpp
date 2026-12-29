@@ -23,6 +23,13 @@ public:
     PipelineCache(vk::Device device, const std::filesystem::path& cacheFile = {});
     ~PipelineCache();
 
+    /// Default on-disk cache location: $VOLCANO_CACHE_DIR, then
+    /// $XDG_CACHE_HOME/volcanoplot, then ~/.cache/volcanoplot.
+    /// Empty path = caching disabled. Driver-specific blobs are
+    /// validated by Vulkan on load, so stale or foreign caches are
+    /// safely ignored.
+    [[nodiscard]] static std::filesystem::path defaultCacheFile();
+
     PipelineCache(PipelineCache&&) noexcept = default;
     PipelineCache& operator=(PipelineCache&&) noexcept = default;
     PipelineCache(const PipelineCache&) = delete;

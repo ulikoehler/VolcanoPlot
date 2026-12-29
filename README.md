@@ -1,6 +1,6 @@
 # VolcanoPlot
 
-A Vulkan-based GPU-side plotter for C++23 with a Python binding and a
+A Vulkan-based GPU-side plotter for C++23 with Python and Rust bindings and a
 matplotlib backend. Inspired by the WebGPU VolcanoPlot prototype; targets
 publication-quality output with matplotlib-style styling.
 
@@ -9,6 +9,8 @@ publication-quality output with matplotlib-style styling.
 - **Python** — `import volcanoplot` (native API) or
   `matplotlib.use("module://volcanoplot.mpl_backend")` to render real
   matplotlib figures through Vulkan
+- **Rust** — safe `volcanoplot` crate covering the complete stable C ABI
+  (headless rendering, image export + Vulkan compute); see `docs/RUST.md`
 
 ## Benchmark results
 

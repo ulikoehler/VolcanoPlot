@@ -35,31 +35,6 @@
 
 namespace volcano::render {
 
-namespace {
-/// vkPipelineCache blob path: $VOLCANO_CACHE_DIR, then
-/// $XDG_CACHE_HOME/volcanoplot, then ~/.cache/volcanoplot. Empty = disabled.
-/// Driver-specific blobs are validated by Vulkan on load, so stale or
-/// foreign caches are safely ignored. Pipeline creation on lavapipe is
-/// ~150 ms each — the cache pays for itself after the first run.
-std::filesystem::path pipelineCacheFile() {
-    std::filesystem::path dir;
-    if (const char* d = std::getenv("VOLCANO_CACHE_DIR"); d && d[0]) {
-        dir = d;
-    } else if (const char* x = std::getenv("XDG_CACHE_HOME"); x && x[0]) {
-        dir = std::filesystem::path(x) / "volcanoplot";
-    } else if (const char* h = std::getenv("HOME"); h && h[0]) {
-        dir = std::filesystem::path(h) / ".cache" / "volcanoplot";
-    } else {
-        return {};
-    }
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    if (ec) return {};
-    return dir / "pipeline-cache.bin";
-}
-
-} // namespace
-
 VulkanGpuServices::VulkanGpuServices(backend::GpuContext& ctx,
                                      vk::RenderPass renderPass,
                                      vk::Format colorFormat,
@@ -71,9 +46,14 @@ VulkanGpuServices::VulkanGpuServices(backend::GpuContext& ctx,
 VulkanGpuServices::~VulkanGpuServices() = default;
 
 core::PipelineCache& VulkanGpuServices::pipelineCache() {
+    // Preferred: the GpuContext-owned cache shared by every backend on
+    // the same device (set by sharedGpuContext()/backend createContext).
+    if (ctx_.pipelineCache) return *ctx_.pipelineCache;
+    // Fallback for contexts built without one: private per-services
+    // cache (previous behavior).
     if (!pipelineCache_)
         pipelineCache_ = std::make_unique<core::PipelineCache>(
-            device(), pipelineCacheFile());
+            device(), core::PipelineCache::defaultCacheFile());
     return *pipelineCache_;
 }
 

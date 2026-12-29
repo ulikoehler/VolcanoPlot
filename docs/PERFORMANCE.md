@@ -441,6 +441,24 @@ Measured on this machine (RX 7800 XT; see `bench_encode`):
 - **SPIR-V disk cache** — compiled shaders persist under
   `$XDG_CACHE_HOME/volcanoplot/shaders` (or `$VOLCANO_CACHE_DIR`);
   `_init` dropped ~3.6 s → ~0.8–1.7 s.
+- **Persistent figure bundles (Python bindings)** — same-size figures
+  share one pooled backend+renderer (`PyGpuBundle`), so Vulkan device,
+  render targets and pipelines are initialized once per canvas size
+  instead of once per figure. The pool is a bounded strong LRU:
+  `VOLCANO_GPU_BUNDLE_POOL` sets the max live bundles (default 8).
+  Each bundle holds GPU memory — in multi-process deployments keep the
+  cap small (e.g. 2–4) and size worker counts against VRAM.
+- **Shared `VkPipelineCache`** — one pipeline cache per `GpuContext`
+  device is shared by every backend, renderer and compute context via
+  `GpuContext::share()` (on-disk blob at
+  `~/.cache/volcanoplot/pipeline-cache.bin` or `$VOLCANO_CACHE_DIR`).
+  `vkCreate*Pipelines` hits the driver cache across figures *and*
+  canvas sizes instead of rebuilding pipeline objects per backend.
+- **C-ABI context pooling** — `vp_context_destroy` returns the
+  backend+renderer pair to the same bounded LRU pool
+  (`VOLCANO_GPU_BUNDLE_POOL`, default 8), so `vp_context_create` of a
+  seen size skips backend init entirely. Applies to the Rust crate
+  transparently.
 
 `examples/bench_encode` (built as `build/examples/bench_encode`)
 isolates the encode stage: fixed plot/noise frames at 640×480 and

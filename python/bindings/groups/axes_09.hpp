@@ -140,6 +140,65 @@ inline void axes_009(py::class_<PyAxes>& cls_axes_1) {
                      setLim3D(a, 2, lo, hi);
                  },
                  py::arg("lo"), py::arg("hi"));
+    cls_axes_1.def("set_zscale",
+                 [](PyAxes& a, const std::string& scale) {
+                     a.ax->setZscale(scale);
+                 });
+    cls_axes_1.def("get_zscale",
+                 [](const PyAxes& a) {
+                     switch (a.ax->zscale().kind) {
+                     case plot::ScaleKind::Log: return std::string("log");
+                     case plot::ScaleKind::Symlog: return std::string("symlog");
+                     case plot::ScaleKind::Asinh: return std::string("asinh");
+                     default: return std::string("linear");
+                     }
+                 });
+    cls_axes_1.def("sharez",
+                 [](PyAxes& a, PyAxes& other) {
+                     a.ax->shareZ(*other.ax);
+                 });
+    cls_axes_1.def("set_format_coord",
+                 [](PyAxes& a, const py::object& callback) {
+                     if (callback.is_none()) {
+                         a.ax->setFormatCoord({});
+                     } else {
+                         a.ax->setFormatCoord([callback](float x, float y) {
+                             py::gil_scoped_acquire gil;
+                             return callback(x, y).cast<std::string>();
+                         });
+                     }
+                 });
+    cls_axes_1.def("set_format_zdata",
+                 [](PyAxes& a, const py::object& callback) {
+                     if (callback.is_none()) {
+                         a.ax->setFormatZData({});
+                     } else {
+                         a.ax->setFormatZData([callback](float z) {
+                             py::gil_scoped_acquire gil;
+                             return callback(z).cast<std::string>();
+                         });
+                     }
+                 });
+    cls_axes_1.def("format_coord",
+                 [](const PyAxes& a, float x, float y) {
+                     auto text = a.ax->formatCoord(x, y);
+                     return text.empty()
+                         ? std::format("x={:.6g}, y={:.6g}", x, y)
+                         : text;
+                 });
+    cls_axes_1.def("format_zdata",
+                 [](const PyAxes& a, float z) {
+                     auto text = a.ax->formatZData(z);
+                     return text.empty() ? std::format("{:.6g}", z) : text;
+                 });
+    cls_axes_1.def("set_pane_color",
+                 [](PyAxes& a, int axis, const py::object& color) {
+                     if (auto* box = firstAxes3D(*a.ax))
+                         if (auto c = parseColor(color); c.a > 0)
+                             box->setPaneColor(axis, c);
+                     a.ax->touch();
+                 },
+                 py::arg("axis"), py::arg("color"));
     // mpl Axes3D.auto_scale_xyz: rebuild the box range from data.
     cls_axes_1.def("auto_scale_xyz",
                  [](PyAxes& a) {
@@ -165,6 +224,9 @@ inline void axes_009(py::class_<PyAxes>& cls_axes_1) {
                  [](PyAxes& a) { a.ax->mouseRotationEnabled = false; });
     cls_axes_1.def("enable_mouse_rotation",
                  [](PyAxes& a) { a.ax->mouseRotationEnabled = true; });
+    cls_axes_1.def("mouse_init",
+                 [](PyAxes& a, bool rotate) { a.ax->mouseInit(rotate); },
+                 py::arg("rotate") = true);
     cls_axes_1.def("set_zlabel",
                  [](PyAxes& a, const std::string& s) {
                      for (auto& p : a.ax->plots())

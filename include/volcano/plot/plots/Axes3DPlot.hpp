@@ -110,6 +110,13 @@ public:
     void setXLabel(std::string s) { config_.xLabel = std::move(s); invalidate(); }
     void setYLabel(std::string s) { config_.yLabel = std::move(s); invalidate(); }
     void setZLabel(std::string s) { config_.zLabel = std::move(s); invalidate(); }
+    /// matplotlib axes3d.xaxis/yaxis/zaxis pane face colors.
+    void setPaneColor(int axis, Color color) {
+        if (axis == 0) config_.paneColorX = color;
+        else if (axis == 1) config_.paneColorY = color;
+        else if (axis == 2) config_.paneColorZ = color;
+        invalidate();
+    }
 
 private:
     /// A tick/axis label anchor in view-limit space, resolved to pixels

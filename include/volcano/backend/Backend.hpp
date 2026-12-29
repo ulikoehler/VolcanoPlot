@@ -11,6 +11,7 @@
 #include <volcano/core/Device.hpp>
 #include <volcano/core/Allocator.hpp>
 #include <volcano/core/CommandPool.hpp>
+#include <volcano/core/PipelineCache.hpp>
 
 #include <vulkan/vulkan.hpp>
 #endif
@@ -50,6 +51,11 @@ struct GpuContext {
     /// atomics). Set by sharedGpuContext() when the feature is
     /// available; gates kernels that use double atomicAdd/Min/Max.
     bool fp64Atomics = false;
+    /// VkPipelineCache shared by every renderer/compute context on this
+    /// device — pipeline objects are created once per process instead of
+    /// once per backend. share() copies point at the same cache; a null
+    /// slot means "create a private one" (fallback path).
+    std::shared_ptr<core::PipelineCache> pipelineCache;
 
     /// A GpuContext whose members share this one's Vulkan objects —
     /// they die with the last holder. Lets many backends run on one
@@ -63,6 +69,7 @@ struct GpuContext {
         c.graphicsPool = graphicsPool.share();
         c.computePool = computePool.share();
         c.fp64Atomics = fp64Atomics;
+        c.pipelineCache = pipelineCache;
         return c;
     }
 };

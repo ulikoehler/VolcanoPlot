@@ -6,7 +6,6 @@
 
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
 #include <mutex>
 #include <string_view>
 #include <stdexcept>
@@ -14,25 +13,6 @@
 namespace volcano::compute {
 
 namespace {
-
-/// Same cache-file policy as the render path: $VOLCANO_CACHE_DIR,
-/// then $XDG_CACHE_HOME/volcanoplot, then ~/.cache/volcanoplot.
-std::filesystem::path pipelineCacheFile() {
-    std::filesystem::path dir;
-    if (const char* d = std::getenv("VOLCANO_CACHE_DIR"); d && d[0]) {
-        dir = d;
-    } else if (const char* x = std::getenv("XDG_CACHE_HOME"); x && x[0]) {
-        dir = std::filesystem::path(x) / "volcanoplot";
-    } else if (const char* h = std::getenv("HOME"); h && h[0]) {
-        dir = std::filesystem::path(h) / ".cache" / "volcanoplot";
-    } else {
-        return {};
-    }
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    if (ec) return {};
-    return dir / "pipeline-cache.bin";
-}
 
 Backend parseBackend(const char* s) {
     if (!s) return Backend::Auto;
@@ -60,8 +40,13 @@ Context::Context(const backend::GpuContext& gpu)
     ps.setType(vk::DescriptorType::eStorageBuffer).setDescriptorCount(4096);
     descPool_ = core::DescriptorPool(gpu_.device.handle(), {ps}, 1024,
         vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet);
-    pipeCache_ = std::make_unique<core::PipelineCache>(
-        gpu_.device.handle(), pipelineCacheFile());
+    // Prefer the GpuContext-owned cache shared with the render path;
+    // fall back to a private one for contexts built without it.
+    pipeCache_ = gpu_.pipelineCache
+        ? gpu_.pipelineCache
+        : std::make_shared<core::PipelineCache>(
+              gpu_.device.handle(),
+              core::PipelineCache::defaultCacheFile());
 }
 
 Context::~Context() = default;

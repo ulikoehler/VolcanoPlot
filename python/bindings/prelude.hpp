@@ -68,6 +68,7 @@
 #include "../src/render/TickLayout.hpp"
 #include <volcano/plot/plots/Plot3D.hpp>
 #include <volcano/plot/plots/Scatter3D.hpp>
+#include <volcano/plot/plots/Stem3D.hpp>
 #include <volcano/plot/plots/SurfacePlot.hpp>
 #include <volcano/plot/plots/WireframePlot.hpp>
 #include <volcano/plot/plots/Bar3D.hpp>

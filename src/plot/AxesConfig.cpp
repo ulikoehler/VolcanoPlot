@@ -209,6 +209,16 @@ void Axes::setYscale(std::string_view name) {
     touch();
 }
 
+void Axes::setZscale(std::string_view name) {
+    if (name == "linear")      zScale_ = AxisScale::linear();
+    else if (name == "log")    zScale_ = AxisScale::log();
+    else if (name == "symlog") zScale_ = AxisScale::symlog();
+    else if (name == "logit")  zScale_ = AxisScale::logit();
+    else if (name == "asinh")  zScale_ = AxisScale::asinh();
+    else if (name == "mercator") zScale_ = AxisScale::mercator();
+    touch();
+}
+
 void Axes::setThetaZeroLocation(std::string_view loc) {
     constexpr float kHalfPi = 1.5707963267948966f;
     constexpr float kPi = 3.14159265358979323846f;
@@ -237,6 +247,15 @@ void Axes::shareY(Axes& other) {
     other.shareYWith_.push_back(this);
     other.viewport_.y = viewport_.y;
     other.manualY_ = manualY_;
+    touch();
+    other.touch();
+}
+
+void Axes::shareZ(Axes& other) {
+    shareZWith_.push_back(&other);
+    other.shareZWith_.push_back(this);
+    other.viewport_.z = viewport_.z;
+    other.manualZ_ = manualZ_;
     touch();
     other.touch();
 }

@@ -117,6 +117,7 @@ set(VOLCANO_PLOT_SOURCES
     ${VOLCANO_ROOT}/src/plot/plots/SpecgramPlot.cpp
     ${VOLCANO_ROOT}/src/plot/plots/Plot3D.cpp
     ${VOLCANO_ROOT}/src/plot/plots/Scatter3D.cpp
+    ${VOLCANO_ROOT}/src/plot/plots/Stem3D.cpp
     ${VOLCANO_ROOT}/src/plot/plots/Bar3D.cpp
     ${VOLCANO_ROOT}/src/plot/plots/Axes3DPlot.cpp
     ${VOLCANO_ROOT}/src/plot/plots/Errorbar3D.cpp

@@ -39,6 +39,15 @@ class FuncFormatter : public Formatter {
 public:
     explicit FuncFormatter(std::function<std::string(float, int)> fn)
         : fn_(std::move(fn)) {}
+    /// C ABI bridge: callback receives a value, tick position and opaque
+    /// context. The callback must return a pointer to a NUL-terminated
+    /// string whose lifetime is valid until the next callback.
+    using CCallback = const char* (*)(float value, int position, void* context);
+    FuncFormatter(CCallback callback, void* context)
+        : fn_([callback, context](float value, int position) {
+              const char* text = callback ? callback(value, position, context) : nullptr;
+              return text ? std::string(text) : std::string{};
+          }) {}
     [[nodiscard]] std::string format(float v, int pos) const override {
         return fn_ ? fn_(v, pos) : std::string{};
     }

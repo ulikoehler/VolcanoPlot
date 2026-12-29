@@ -246,6 +246,23 @@ export class VolcanoCanvas {
         gpuCtx?: GPUCanvasContext,
         adapter?: GPUAdapter,
     ) {
+        if (!canvas.hasAttribute('role')) canvas.setAttribute('role', 'img');
+        if (!canvas.hasAttribute('aria-label'))
+            canvas.setAttribute('aria-label', 'Interactive VolcanoPlot canvas');
+        if (!canvas.hasAttribute('tabindex')) canvas.setAttribute('tabindex', '0');
+        canvas.addEventListener('keydown', event => {
+            if (event.key === '+' || event.key === '=' ||
+                event.key === '-' || event.key === '0') {
+                event.preventDefault();
+                const step = event.key === '+' || event.key === '=' ? 1
+                    : event.key === '-' ? -1 : 0;
+                this.mod._vp_dispatch(3,
+                    this.canvas.width / 2,
+                    this.canvas.height / 2,
+                    0, step);
+                this.renderIfStale();
+            }
+        });
         this.adapter = adapter ?? null;
         this.device = device;
         this.gpuCtx = gpuCtx;
@@ -273,6 +290,54 @@ export class VolcanoCanvas {
             this.onDeviceLost?.(info.reason, info.message);
         });
         this.syncSize();
+    }
+
+    /** Configure accessible canvas metadata for screen readers. */
+    setAccessibility(label: string, description?: string): void {
+        this.canvas.setAttribute('aria-label', label);
+        if (description) {
+            let detail = this.canvas.ownerDocument.getElementById(
+                `${this.canvas.id || 'volcanoplot'}-description`);
+            if (!detail) {
+                detail = this.canvas.ownerDocument.createElement('span');
+                detail.id = `${this.canvas.id || 'volcanoplot'}-description`;
+                detail.hidden = true;
+                this.canvas.insertAdjacentElement('afterend', detail);
+            }
+            detail.textContent = description;
+            this.canvas.setAttribute('aria-describedby', detail.id);
+        }
+    }
+
+    /** Attach a screen-reader-only data table to the canvas. */
+    setAccessibleTable(headers: string[], rows: Array<Array<string | number>>): void {
+        const table = this.canvas.ownerDocument.createElement('table');
+        table.id = `${this.canvas.id || 'volcanoplot'}-data`;
+        table.className = 'volcanoplot-accessible-table';
+        table.style.position = 'absolute';
+        table.style.width = '1px';
+        table.style.height = '1px';
+        table.style.overflow = 'hidden';
+        table.style.clip = 'rect(0 0 0 0)';
+        const head = table.createTHead();
+        const headRow = head.insertRow();
+        for (const header of headers) {
+            const cell = this.canvas.ownerDocument.createElement('th');
+            cell.scope = 'col';
+            cell.textContent = header;
+            headRow.appendChild(cell);
+        }
+        const body = table.createTBody();
+        for (const row of rows) {
+            const tr = body.insertRow();
+            for (const value of row) {
+                tr.insertCell().textContent = String(value);
+            }
+        }
+        const old = this.canvas.ownerDocument.getElementById(table.id);
+        old?.remove();
+        this.canvas.insertAdjacentElement('afterend', table);
+        this.canvas.setAttribute('aria-describedby', table.id);
     }
 
     private checkLive() {

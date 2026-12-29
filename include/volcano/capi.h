@@ -1,8 +1,8 @@
-// volcano/capi.h — stable C ABI for VolcanoPlot headless rendering.
+// volcano/capi.h — stable C ABI for VolcanoPlot headless rendering and export.
 //
-// This is the FFI surface intended for non-C++ consumers (Rust via
-// manual extern declarations or cxx, C, Go, …). It wraps the same C++
-// implementation as the pybind11 Python module — no behavior is
+// This is the FFI surface intended for non-C++ consumers (Rust via the
+// rust/volcanoplot crate or manual extern declarations, C, Go, …). It wraps
+// the same C++ implementation as the pybind11 Python module — no behavior is
 // duplicated.
 //
 // THREADING / LIFETIME
@@ -41,11 +41,13 @@ extern "C" {
 #endif
 
 #define VP_API_VERSION_MAJOR 0
-#define VP_API_VERSION_MINOR 1
+#define VP_API_VERSION_MINOR 4
 
 typedef struct vp_context vp_context;
 typedef struct vp_figure vp_figure;
+typedef struct vp_axes vp_axes;
 typedef struct vp_cbuf vp_cbuf;
+typedef struct vp_artist vp_artist;
 
 typedef enum vp_result {
     VP_OK = 0,
@@ -55,6 +57,162 @@ typedef enum vp_result {
     VP_ERR_ENCODE = -4,        // image encode/write failed
     VP_ERR_NOMEM = -5,
 } vp_result;
+
+typedef struct vp_error_info {
+    /// Must be sizeof(vp_error_info).
+    size_t struct_size;
+    vp_result code;
+    const char* message;
+    const char* artist_kind;
+    size_t artist_index;
+} vp_error_info;
+
+typedef void (*vp_tick_formatter_fn)(double value, void* user_data,
+                                     char* buf, size_t buf_len);
+
+typedef struct vp_tick_params {
+    /// Must be sizeof(vp_tick_params).
+    size_t struct_size;
+    /// 1=x, 2=y, 3=both.
+    int32_t axis_mask;
+    const char* direction; // "in", "out", "inout"; NULL keeps current
+    float major_size;
+    float major_width;
+    float major_pad;
+    float minor_size;
+    float minor_width;
+    float minor_pad;
+    float label_size;
+    float label_color[4];
+    float tick_color[4];
+    int32_t has_label_color;
+    int32_t has_tick_color;
+} vp_tick_params;
+
+/* ── Style and artist ABI (issues 39–63) ─────────────────────────── */
+typedef struct vp_line_style {
+    size_t struct_size;
+    const char* color;
+    const char* label;
+    float linewidth;
+    float alpha;
+    const char* linestyle; /* "-", "--", "-.", ":" */
+    const char* marker;
+} vp_line_style;
+
+typedef struct vp_scatter_style {
+    size_t struct_size;
+    const char* color;
+    const char* facecolor;
+    const char* edgecolor;
+    const char* label;
+    float size;
+    float edgewidth;
+    float alpha;
+    const char* marker;
+} vp_scatter_style;
+
+typedef struct vp_legend_options {
+    size_t struct_size;
+    int32_t visible;
+    const char* location;
+    const char* title;
+    int32_t ncols;
+    float framealpha;
+    float fontsize;
+    const char* facecolor;
+    const char* edgecolor;
+    int32_t frameon;
+    int32_t reverse;
+} vp_legend_options;
+
+typedef struct vp_text_style {
+    size_t struct_size;
+    float fontsize;
+    const char* color;
+    float rotation;
+    const char* ha;
+    const char* va;
+    int32_t clip_on;
+} vp_text_style;
+
+typedef struct vp_patch_style {
+    size_t struct_size;
+    const char* facecolor;
+    const char* edgecolor;
+    float linewidth;
+    float alpha;
+    const char* hatch;
+} vp_patch_style;
+
+typedef struct vp_errorbar_style {
+    size_t struct_size;
+    const char* color;
+    const char* ecolor;
+    const char* label;
+    float linewidth;
+    float capsize;
+    float marker_size;
+    int32_t draw_line;
+    int32_t draw_marker;
+} vp_errorbar_style;
+
+typedef struct vp_bar_style {
+    size_t struct_size;
+    const char* color;
+    const char* edgecolor;
+    const char* label;
+    float width;
+    float linewidth;
+    float alpha;
+    int32_t horizontal;
+} vp_bar_style;
+
+typedef struct vp_hist_style {
+    size_t struct_size;
+    const char* color;
+    const char* edgecolor;
+    const char* label;
+    int32_t bins;
+    const char* density;
+    const char* histtype;
+    int32_t cumulative;
+    int32_t horizontal;
+} vp_hist_style;
+
+typedef struct vp_stem_style {
+    size_t struct_size;
+    const char* linecolor;
+    const char* markercolor;
+    const char* baselinecolor;
+    const char* label;
+    float linewidth;
+    float marker_size;
+    float baseline;
+    int32_t draw_markers;
+    int32_t draw_baseline;
+} vp_stem_style;
+
+typedef struct vp_table_style {
+    size_t struct_size;
+    const char* loc;
+    const char* textcolor;
+    const char* edgecolor;
+    float fontsize_scale;
+    float scale_x;
+    float scale_y;
+} vp_table_style;
+
+typedef struct vp_colorbar_style {
+    size_t struct_size;
+    const char* colormap;
+    const char* orientation;
+    const char* label;
+    float fraction;
+    float pad;
+    float shrink;
+    const char* extend;
+} vp_colorbar_style;
 
 /// ABI version — check before relying on newer entry points.
 vp_result vp_api_version(uint32_t* major, uint32_t* minor);
@@ -68,6 +226,33 @@ void vp_context_destroy(vp_context* ctx);
 /// Last error message for the context ("" when none). Points into
 /// context-owned storage — do not free; valid until the next call.
 const char* vp_last_error(const vp_context* ctx);
+vp_result vp_last_error_ex(const vp_context* ctx, vp_error_info* out);
+
+/* ── Per-axes foundation ─────────────────────────────────────────── */
+vp_axes* vp_figure_default_axes(vp_figure* fig);
+vp_axes* vp_axes_create(vp_figure* fig);
+void vp_axes_destroy(vp_figure* fig, vp_axes* ax);
+vp_result vp_axes_share_x(vp_axes* a, vp_axes* b);
+vp_result vp_axes_share_y(vp_axes* a, vp_axes* b);
+vp_result vp_axes_share_z(vp_axes* a, vp_axes* b);
+vp_axes* vp_axes_create_fraction(vp_figure* fig, float left, float bottom,
+                                  float width, float height);
+vp_axes* vp_axes_create_subplot(vp_figure* fig, uint32_t row, uint32_t col,
+                                uint32_t rows, uint32_t cols);
+vp_result vp_subplots_create(vp_figure* fig, uint32_t rows, uint32_t cols,
+                             int sharex, int sharey,
+                             vp_axes*** out_axes, size_t* count);
+void vp_axes_array_destroy(vp_axes** axes);
+
+vp_axes* vp_twinx(vp_figure* fig, vp_axes* parent);
+vp_axes* vp_twiny(vp_figure* fig, vp_axes* parent);
+vp_result vp_axes_secondary_x_linear(vp_axes* ax, float scale, float offset);
+vp_result vp_axes_secondary_y_linear(vp_axes* ax, float scale, float offset);
+vp_axes* vp_inset_axes(vp_figure* fig, vp_axes* parent,
+                       float x, float y, float w, float h);
+vp_result vp_indicate_inset_zoom(vp_axes* parent, vp_axes* inset);
+vp_result vp_indicate_inset(vp_axes* parent, float x0, float y0,
+                            float x1, float y1, vp_axes* inset_or_null);
 
 /// New figure with one axes covering the full canvas.
 /// Returns NULL on failure (see vp_last_error).
@@ -113,6 +298,257 @@ vp_result vp_set_legend_loc(vp_figure* fig, const char* loc);
 vp_result vp_set_xlim(vp_figure* fig, float lo, float hi);
 vp_result vp_set_ylim(vp_figure* fig, float lo, float hi);
 
+/// Format date x tick labels by rotating and aligning them. This mirrors
+/// matplotlib Figure.autofmt_xdate and may adjust subplot bottom margins.
+vp_result vp_autofmt_xdate(vp_figure* fig, float bottom, float rotation,
+                           const char* halign);
+
+/// Read the currently located major tick positions in data coordinates.
+/// Pass capacity=0 to query the required count in `*count_out`.
+vp_result vp_get_xticks(vp_figure* fig, double* out, size_t capacity,
+                        size_t* count_out);
+vp_result vp_get_yticks(vp_figure* fig, double* out, size_t capacity,
+                        size_t* count_out);
+
+/// Set fixed major tick positions. `positions` may be NULL with `count=0`
+/// to restore automatic locating.
+vp_result vp_set_xticks(vp_figure* fig, const double* positions, size_t count);
+vp_result vp_set_yticks(vp_figure* fig, const double* positions, size_t count);
+
+/* Per-axis plot/annotation variants. Existing vp_* calls delegate to
+   vp_figure_default_axes(fig). */
+vp_result vp_axes_plot_line(vp_axes* ax,
+                            const float* xs, const float* ys, size_t n,
+                            const char* color);
+vp_result vp_axes_plot_line_d(vp_axes* ax,
+                              const double* xs, const double* ys, size_t n,
+                              const char* color, const char* label,
+                              double x0);
+vp_result vp_axes_plot_scatter(vp_axes* ax,
+                               const float* xs, const float* ys, size_t n,
+                               const char* color, float size);
+vp_result vp_axes_set_title(vp_axes* ax, const char* text);
+vp_result vp_axes_set_xlabel(vp_axes* ax, const char* text);
+vp_result vp_axes_set_ylabel(vp_axes* ax, const char* text);
+vp_result vp_axes_set_grid(vp_axes* ax, int axis_mask,
+                           const char* which, int on);
+vp_result vp_axes_set_grid_style(vp_axes* ax, const char* which,
+                                 const char* color, float width,
+                                 const char* linestyle);
+vp_result vp_axes_set_legend(vp_axes* ax, int on);
+vp_result vp_axes_set_legend_loc(vp_axes* ax, const char* loc);
+
+/* f64 limits, bounds and scales */
+vp_result vp_axes_set_xlim(vp_axes* ax, float lo, float hi);
+vp_result vp_axes_set_ylim(vp_axes* ax, float lo, float hi);
+vp_result vp_axes_set_xlim_d(vp_axes* ax, double lo, double hi);
+vp_result vp_axes_set_ylim_d(vp_axes* ax, double lo, double hi);
+vp_result vp_axes_set_xbound(vp_axes* ax, int has_lo, double lo,
+                             int has_hi, double hi);
+vp_result vp_axes_set_ybound(vp_axes* ax, int has_lo, double lo,
+                             int has_hi, double hi);
+vp_result vp_axes_set_xscale(vp_axes* ax, const char* scale);
+vp_result vp_axes_set_yscale(vp_axes* ax, const char* scale);
+vp_result vp_axes_set_zscale(vp_axes* ax, const char* scale);
+vp_result vp_axes_set_logx(vp_axes* ax, int on);
+vp_result vp_axes_set_logy(vp_axes* ax, int on);
+vp_result vp_axes_invert_x(vp_axes* ax);
+vp_result vp_axes_invert_y(vp_axes* ax);
+vp_result vp_axes_set_margins(vp_axes* ax, float x, float y);
+vp_result vp_axes_set_zlim(vp_axes* ax, double lo, double hi);
+vp_result vp_axes_set_zmargin(vp_axes* ax, float margin);
+vp_result vp_axes_set_pane_color(vp_axes* ax, int axis,
+                                  const char* color);
+vp_result vp_axes_mouse_init(vp_axes* ax, int rotate);
+
+/* Datetime axes and date formatters */
+vp_result vp_axes_date(vp_axes* ax, int axis);
+vp_result vp_axes_set_datetime_converter(vp_axes* ax, int axis,
+                                         double epoch_offset_days);
+vp_result vp_axes_set_date_epoch(vp_axes* ax, int axis,
+                                 const char* iso8601);
+vp_result vp_axes_set_date_formatter(vp_axes* ax, int axis,
+                                     const char* fmt);
+vp_result vp_axes_set_auto_date_formatter(vp_axes* ax, int axis);
+vp_result vp_axes_set_concise_date_formatter(vp_axes* ax, int axis);
+
+/* Tick formatters, labels and locators */
+vp_result vp_axes_set_tick_formatter(vp_axes* ax, int axis, int which,
+                                     vp_tick_formatter_fn fn,
+                                     void* user_data);
+vp_result vp_axes_clear_tick_formatter(vp_axes* ax, int axis, int which);
+vp_result vp_axes_set_tick_label_rotation(vp_axes* ax, int axis,
+                                          float degrees,
+                                          const char* halign);
+vp_result vp_axes_set_tick_label_format(vp_axes* ax, int axis,
+                                        const char* fmt);
+vp_result vp_axes_set_eng_formatter(vp_axes* ax, int axis,
+                                    const char* unit_suffix, int precision);
+vp_result vp_axes_set_ticks(vp_axes* ax, int axis,
+                            const double* positions, size_t n,
+                            const char** labels, int nbins);
+vp_result vp_axes_get_ticks(vp_axes* ax, int axis,
+                            double* out, size_t capacity,
+                            size_t* count);
+vp_result vp_axes_locator_params(vp_axes* ax, int axis, int nbins);
+vp_result vp_axes_tick_params(vp_axes* ax, const vp_tick_params* params);
+vp_result vp_axes_minorticks(vp_axes* ax, int axis, int on);
+vp_result vp_figure_autofmt_xdate(vp_figure* fig, float rotation,
+                                  const char* halign);
+
+/* Tick/furniture/spine and frame placement */
+vp_result vp_axes_set_xlabel_position(vp_axes* ax, const char* pos);
+vp_result vp_axes_set_ylabel_position(vp_axes* ax, const char* pos);
+vp_result vp_axes_set_ticks_position(vp_axes* ax, int axis,
+                                     const char* pos);
+vp_result vp_axes_set_spine_visible(vp_axes* ax, const char* side, int on);
+vp_result vp_axes_set_axis_on(vp_axes* ax, int on);
+vp_result vp_axes_set_frame_on(vp_axes* ax, int on);
+vp_result vp_axes_set_aspect(vp_axes* ax, const char* mode);
+vp_result vp_axes_set_box_aspect(vp_axes* ax, float ratio);
+vp_result vp_axes_set_adjustable(vp_axes* ax, const char* adj);
+
+/* ── Styled plots and artists (issues 39–58) ─────────────────────── */
+vp_result vp_axes_plot_line_styled(vp_axes* ax,
+                                   const float* xs, const float* ys, size_t n,
+                                   const vp_line_style* style);
+vp_result vp_axes_plot_scatter_styled(vp_axes* ax,
+                                      const float* xs, const float* ys, size_t n,
+                                      const vp_scatter_style* style);
+vp_artist* vp_axes_plot_line_handle(vp_axes* ax,
+                                    const float* xs, const float* ys, size_t n,
+                                    const vp_line_style* style);
+vp_artist* vp_axes_plot_scatter_handle(vp_axes* ax,
+                                       const float* xs, const float* ys, size_t n,
+                                       const vp_scatter_style* style);
+
+vp_result vp_axes_fill_between(vp_axes* ax,
+                               const float* x, const float* y1,
+                               const float* y2, size_t n,
+                               const char* color, const char* label);
+vp_result vp_axes_fill_betweenx(vp_axes* ax,
+                                const float* y, const float* x1,
+                                const float* x2, size_t n,
+                                const char* color, const char* label);
+vp_result vp_axes_step(vp_axes* ax,
+                       const float* xs, const float* ys, size_t n,
+                       const char* where, const char* color,
+                       float linewidth, const char* label);
+vp_result vp_axes_stairs(vp_axes* ax,
+                         const float* values, size_t nv,
+                         const float* edges, size_t ne,
+                         const char* color, float linewidth,
+                         int fill, const char* fillcolor,
+                         const char* label);
+
+vp_result vp_axes_axhline(vp_axes* ax, float y, const char* color,
+                          float linewidth, const char* label);
+vp_result vp_axes_axvline(vp_axes* ax, float x, const char* color,
+                          float linewidth, const char* label);
+vp_result vp_axes_axhspan(vp_axes* ax, float y1, float y2,
+                          const char* color, const char* label);
+vp_result vp_axes_axvspan(vp_axes* ax, float x1, float x2,
+                          const char* color, const char* label);
+
+vp_result vp_axes_eventplot(vp_axes* ax,
+                            const float* const* rows,
+                            const size_t* row_lengths,
+                            size_t nrows, const char* orientation,
+                            const char* color, float linewidth,
+                            const char* label);
+vp_result vp_axes_text(vp_axes* ax, float x, float y,
+                       const char* text, const char* coord,
+                       const vp_text_style* style);
+vp_result vp_axes_annotate(vp_axes* ax,
+                           float xy_x, float xy_y,
+                           float text_x, float text_y,
+                           const char* text, const char* coord,
+                           const vp_text_style* style);
+
+vp_result vp_axes_add_polygon(vp_axes* ax,
+                              const float* xs, const float* ys, size_t n,
+                              const vp_patch_style* style);
+vp_result vp_axes_add_rectangle(vp_axes* ax,
+                                float x, float y, float w, float h,
+                                const vp_patch_style* style);
+
+vp_result vp_axes_set_legend_options(vp_axes* ax,
+                                     const vp_legend_options* options);
+vp_result vp_axes_legend_handles(vp_axes* ax,
+                                 vp_artist* const* handles,
+                                 const char* const* labels,
+                                 size_t count,
+                                 const vp_legend_options* options);
+
+vp_result vp_axes_errorbar(vp_axes* ax,
+                           const float* xs, const float* ys, size_t n,
+                           const float* xerr, const float* yerr,
+                           const vp_errorbar_style* style);
+vp_result vp_axes_bar(vp_axes* ax,
+                      const float* positions, const float* heights,
+                      size_t n, const vp_bar_style* style);
+vp_result vp_axes_barh(vp_axes* ax,
+                       const float* positions, const float* widths,
+                       size_t n, const vp_bar_style* style);
+vp_result vp_axes_hist(vp_axes* ax,
+                       const float* samples, size_t n,
+                       const vp_hist_style* style);
+vp_result vp_axes_stem(vp_axes* ax,
+                       const float* xs, const float* ys, size_t n,
+                       const vp_stem_style* style);
+vp_result vp_axes_table(vp_axes* ax,
+                        const char* const* cells, size_t rows, size_t cols,
+                        const vp_table_style* style);
+
+vp_result vp_axes_colorbar(vp_axes* ax,
+                           const vp_colorbar_style* style);
+
+/* ── Colormap registry and face/edge colors ─────────────────────── */
+vp_result vp_colormap_register(const char* name,
+                               const float* rgba, size_t stops,
+                               int32_t discrete,
+                               int32_t override_builtin);
+vp_result vp_colormap_names(char** out, size_t capacity, size_t* count);
+void vp_colormap_names_free(char** names, size_t count);
+vp_result vp_colormap_sample(const char* name, float t,
+                             float rgba_out[4]);
+
+vp_result vp_axes_set_facecolor(vp_axes* ax, const char* color);
+vp_result vp_axes_set_edgecolor(vp_axes* ax, const char* color);
+vp_result vp_figure_set_facecolor(vp_figure* fig, const char* color);
+vp_result vp_figure_set_edgecolor(vp_figure* fig, const char* color);
+
+/* ── Figure/layout/style/category/projection ABI ───────────────── */
+vp_result vp_figure_set_size(vp_figure* fig, float width_inches,
+                             float height_inches, float dpi);
+vp_result vp_figure_set_dpi(vp_figure* fig, float dpi);
+vp_result vp_figure_subplots_adjust(vp_figure* fig,
+                                    float left, float right,
+                                    float bottom, float top,
+                                    float wspace, float hspace);
+vp_result vp_figure_set_tight_layout(vp_figure* fig, int on);
+vp_result vp_figure_set_constrained_layout(vp_figure* fig, int on);
+vp_result vp_figure_suptitle(vp_figure* fig, const char* text,
+                             float fontsize, const char* color);
+vp_result vp_figure_supxlabel(vp_figure* fig, const char* text);
+vp_result vp_figure_supylabel(vp_figure* fig, const char* text);
+vp_result vp_axes_set_projection(vp_axes* ax, const char* projection);
+vp_result vp_axes_set_polar(vp_axes* ax);
+vp_result vp_axes_set_geographic(vp_axes* ax);
+vp_result vp_axes_set_rgrids(vp_axes* ax, const float* radii, size_t n);
+vp_result vp_axes_set_thetagrids(vp_axes* ax, const float* degrees, size_t n);
+vp_result vp_axes_set_categories(vp_axes* ax, int axis,
+                                 const char* const* labels, size_t n);
+
+vp_result vp_style_use(vp_axes* ax, const char* preset);
+vp_result vp_axes_set_prop_cycle(vp_axes* ax,
+                                 const char* const* colors, size_t n);
+vp_result vp_axes_reset_prop_cycle(vp_axes* ax);
+void vp_artist_destroy(vp_artist* artist);
+
+/// Validate ABI struct_size. Returns VP_OK if size matches this ABI.
+vp_result vp_struct_validate(size_t supplied_size, size_t type_id);
+
 /// Render the figure and write a PNG to `path`.
 vp_result vp_savefig_png(vp_figure* fig, const char* path);
 
@@ -123,6 +559,169 @@ vp_result vp_render_rgba(vp_figure* fig,
                          uint8_t** out, size_t out_size,
                          uint32_t* w, uint32_t* h);
 void vp_free_buffer(uint8_t* buf);
+
+// ── Image export ───────────────────────────────────────────────────
+//
+// The save options/variant structs are versioned by `struct_size`. For the
+// current ABI pass `sizeof(vp_save_options)` / `sizeof(vp_save_variant)` after
+// zero-initializing the struct. Numeric "optional" fields use the documented
+// sentinel values below; do not rely on uninitialized padding.
+
+typedef struct vp_string_pair {
+    /// UTF-8 metadata key. Must be non-NULL and non-empty.
+    const char* key;
+    /// UTF-8 metadata value. Must be non-NULL; may be empty.
+    const char* value;
+} vp_string_pair;
+
+typedef enum vp_image_format {
+    VP_IMAGE_FORMAT_AUTO = 0,  ///< infer from path or SaveOptions.format
+    VP_IMAGE_FORMAT_PNG = 1,
+    VP_IMAGE_FORMAT_WEBP = 2,
+    VP_IMAGE_FORMAT_BMP = 3,
+    VP_IMAGE_FORMAT_RAW = 4,
+    VP_IMAGE_FORMAT_JPEG = 5,
+    VP_IMAGE_FORMAT_TIFF = 6,
+    VP_IMAGE_FORMAT_PDF = 7,
+    VP_IMAGE_FORMAT_SVG = 8,
+    VP_IMAGE_FORMAT_EPS = 9,
+    VP_IMAGE_FORMAT_PGF = 10,
+} vp_image_format;
+
+typedef enum vp_resize_filter {
+    VP_RESIZE_FILTER_BILINEAR = 0,  ///< default
+    VP_RESIZE_FILTER_NEAREST = 1,
+    VP_RESIZE_FILTER_BOX = 2,
+    VP_RESIZE_FILTER_HAMMING = 3,
+    VP_RESIZE_FILTER_BICUBIC = 4,
+    VP_RESIZE_FILTER_LANCZOS = 5,
+} vp_resize_filter;
+
+typedef enum vp_variant_backend {
+    VP_VARIANT_BACKEND_AUTO = 0,  ///< GPU when available/beneficial, else CPU
+    VP_VARIANT_BACKEND_CPU = 1,
+    VP_VARIANT_BACKEND_GPU = 2,
+} vp_variant_backend;
+
+typedef struct vp_save_options {
+    /// Must be `sizeof(vp_save_options)` for this ABI version.
+    size_t struct_size;
+    /// Output DPI. `<= 0` keeps the figure DPI (the usual default).
+    float dpi;
+    /// Nonzero requests a transparent background.
+    int32_t transparent;
+    /// Nonzero requests bbox_inches="tight" cropping.
+    int32_t tight;
+    /// Padding around a tight bbox in inches. Negative selects the default.
+    float pad_inches;
+    /// Lossy quality 0..100; use -1 to inherit the library default.
+    int32_t quality;
+    /// PNG zlib level -1..9; -1 selects the library default.
+    int32_t compression_level;
+    /// Explicit output format; VP_IMAGE_FORMAT_AUTO infers from the path.
+    int32_t format;
+    /// Shared metadata key/value pairs (may be NULL when count is zero).
+    const vp_string_pair* metadata;
+    /// Number of entries in `metadata`.
+    size_t metadata_count;
+    /// Nonzero enables `facecolor`.
+    int32_t has_facecolor;
+    /// RGBA facecolor components in [0, 1].
+    float facecolor[4];
+    /// Nonzero enables `edgecolor` (stored for API parity).
+    int32_t has_edgecolor;
+    /// RGBA edgecolor components in [0, 1].
+    float edgecolor[4];
+} vp_save_options;
+
+typedef struct vp_save_variant {
+    /// Must be `sizeof(vp_save_variant)` for this ABI version.
+    size_t struct_size;
+    /// Output path. Required for vp_savefig_variants; optional label for
+    /// vp_savefig_variants_memory.
+    const char* path;
+    /// Explicit format; AUTO infers from path/base options.
+    int32_t format;
+    /// Relative scale to the prepared master image. `<= 0` means 1.0.
+    float scale;
+    /// Explicit output width; zero means derive from `height`/scale.
+    uint32_t width;
+    /// Explicit output height; zero means derive from `width`/scale.
+    uint32_t height;
+    /// Resize filter used when output size differs from the master.
+    int32_t filter;
+    /// Per-variant quality 0..100; use -1 to inherit SaveOptions/base.
+    int32_t quality;
+    /// Per-variant compression level -1..9; -1 inherits SaveOptions/base.
+    int32_t compression_level;
+    /// CPU/GPU encoder and resize backend selection.
+    int32_t backend;
+    /// Per-variant metadata; empty inherits SaveOptions metadata.
+    const vp_string_pair* metadata;
+    /// Number of entries in `metadata`.
+    size_t metadata_count;
+} vp_save_variant;
+
+typedef struct vp_variant_result {
+    /// Nonzero when this variant was encoded/written successfully.
+    int32_t success;
+    /// Output width in pixels.
+    uint32_t width;
+    /// Output height in pixels.
+    uint32_t height;
+    /// Encoded byte count (also the length of `data` for memory variants).
+    size_t bytes;
+    /// Nonzero when the GPU variant path was used.
+    int32_t used_gpu;
+    /// Output path as UTF-8. Library-allocated; do not free directly.
+    char* path;
+    /// Per-variant error message, or NULL on success. Library-allocated.
+    char* error;
+    /// Encoded bytes for vp_savefig_variants_memory; NULL for file variants.
+    /// Library-allocated; released by vp_variant_results_destroy.
+    uint8_t* data;
+} vp_variant_result;
+
+/// Render the figure and write one image to `path`.
+///
+/// This is the generic counterpart of vp_savefig_png: the format is inferred
+/// from the path extension unless `options->format` overrides it. Vector
+/// formats use the native vector pipeline; raster formats use the normal
+/// savefig/dpi/tight/transparent pipeline. `options` may be NULL.
+vp_result vp_savefig(vp_figure* fig, const char* path,
+                     const vp_save_options* options);
+
+/// Render once and export every variant to its file path.
+///
+/// This is the raster variant pipeline shared with the Python API.
+/// PDF/SVG/EPS selectors produce raster-backed documents; PGF has no variant
+/// encoder. Use vp_savefig for the native vector pipeline.
+///
+/// `variants` must contain `nvariants > 0` entries and `results_out` /
+/// `results_count_out` must be non-NULL. On success the function returns
+/// VP_OK and allocates a `nvariants`-element result array even when individual
+/// variants fail; inspect each `vp_variant_result::success`. Release the array
+/// with vp_variant_results_destroy.
+vp_result vp_savefig_variants(vp_figure* fig,
+                              const vp_save_options* options,
+                              const vp_save_variant* variants,
+                              size_t nvariants,
+                              vp_variant_result** results_out,
+                              size_t* results_count_out);
+
+/// Same raster single-render variant pipeline as vp_savefig_variants, but encoded
+/// bytes are returned in `vp_variant_result::data` and nothing is written to
+/// disk. Variant paths act only as result labels and may be NULL/empty.
+vp_result vp_savefig_variants_memory(vp_figure* fig,
+                                     const vp_save_options* options,
+                                     const vp_save_variant* variants,
+                                     size_t nvariants,
+                                     vp_variant_result** results_out,
+                                     size_t* results_count_out);
+
+/// Free a result array returned by vp_savefig_variants[_memory]. Frees every
+/// result's path/error/data allocation and the array itself. NULL is allowed.
+void vp_variant_results_destroy(vp_variant_result* results, size_t count);
 
 /// GPU compute usable on this context's device? (*out = 0/1)
 vp_result vp_compute_available(vp_context* ctx, int* out);

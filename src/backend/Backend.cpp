@@ -113,6 +113,12 @@ std::shared_ptr<GpuContext> sharedGpuContext() {
     c->computePool = core::CommandPool(
         c->device.handle(), c->device.computeFamily(),
         vk::CommandPoolCreateFlagBits::eResetCommandBuffer);
+    // One VkPipelineCache per shared device: every headless backend's
+    // renderers + compute contexts reuse it via share() copies, so
+    // vkCreate*Pipelines hits the driver cache instead of rebuilding
+    // pipeline objects per figure/backend.
+    c->pipelineCache = std::make_shared<core::PipelineCache>(
+        c->device.handle(), core::PipelineCache::defaultCacheFile());
     weak = c;
     return c;
 #else

@@ -33,6 +33,42 @@ std::pair<bool, bool> IPlot::feedsData(const Axes& axes) const {
 
 Figure::~Figure() = default;
 
+void Figure::autofmtXDate(float bottom, float rotation,
+                          std::string_view halign,
+                          std::string_view which) {
+    (void)which;
+    auto axes = allAxes();
+    bool allSubplots = !axes.empty();
+    for (const auto* ax : axes)
+        if (!ax->subplotSpec()) allSubplots = false;
+
+    auto styleLabels = [rotation, halign](Axes& ax) {
+        auto& font = ax.style().xAxis.tickFont;
+        font.rotation = rotation * float(M_PI) / 180.0f;
+        if (halign == "right") font.halign = HAlign::Right;
+        else if (halign == "center") font.halign = HAlign::Center;
+        else if (halign == "left") font.halign = HAlign::Left;
+    };
+
+    if (axes.size() == 1) {
+        styleLabels(*axes.front());
+    } else if (allSubplots) {
+        for (auto* ax : axes) {
+            const auto& spec = *ax->subplotSpec();
+            const bool lastRow = spec.grid &&
+                spec.row + spec.rowSpan >= spec.grid->rows();
+            if (lastRow) {
+                styleLabels(*ax);
+            } else {
+                ax->setXTickLabelsVisible(false, false);
+                ax->style().xAxis.label.clear();
+            }
+        }
+    }
+    if (allSubplots) grid_->bottom = bottom;
+    markStale();
+}
+
 namespace {
 /// mpl: the top-level GridSpec is built from the figure.subplot.* rc
 /// params of the style in effect at Figure construction.
@@ -250,6 +286,9 @@ void Figure::syncSharedAxes() {
             for (Axes* other : p.axes->sharedY())
                 changed |= syncRange(*p.axes, *other, &Viewport::y,
                                      p.axes->manualY(), other->manualY());
+            for (Axes* other : p.axes->sharedZ())
+                changed |= syncRange(*p.axes, *other, &Viewport::z,
+                                     p.axes->manualZ(), other->manualZ());
         }
         if (!changed) break;
     }

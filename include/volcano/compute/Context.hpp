@@ -145,7 +145,7 @@ private:
     bool fp64_ = false;
 
     core::DescriptorPool descPool_;
-    std::unique_ptr<core::PipelineCache> pipeCache_;
+    std::shared_ptr<core::PipelineCache> pipeCache_;
     std::unordered_map<std::string, std::unique_ptr<Kernel>> kernels_;
 };
 

@@ -1,0 +1,23 @@
+[package]
+name = "volcanoplot"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Safe Rust API for the VolcanoPlot Vulkan plotting and compute library"
+readme = "README.md"
+repository = "https://github.com/ulikoehler/VolcanoPlot"
+build = "build.rs"
+keywords = ["plotting", "vulkan", "gpu", "scientific-computing", "ffi"]
+categories = ["api-bindings", "graphics", "science"]
+
+[dependencies]
+chrono = { version = "0.4", optional = true }
+
+[features]
+chrono = ["dep:chrono"]
+
+[package.metadata.docs.rs]
+# The crate links against libvolcanocapi from a local CMake build. docs.rs
+# cannot provide that native library, so documentation is normally built with
+# `cargo doc` in a VolcanoPlot checkout.
+default-target = "x86_64-unknown-linux-gnu"

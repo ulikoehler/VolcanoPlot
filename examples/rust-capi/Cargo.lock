@@ -5,3 +5,10 @@ version = 4
 [[package]]
 name = "volcano-capi-example"
 version = "0.1.0"
+dependencies = [
+ "volcanoplot",
+]
+
+[[package]]
+name = "volcanoplot"
+version = "0.1.0"

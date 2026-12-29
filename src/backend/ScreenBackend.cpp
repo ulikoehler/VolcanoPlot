@@ -88,6 +88,8 @@ ScreenBackend::ScreenBackend(const BackendDesc& desc) : desc_(desc) {
                                           vk::CommandPoolCreateFlagBits::eResetCommandBuffer);
     ctx_.computePool = core::CommandPool(ctx_.device.handle(), ctx_.device.computeFamily(),
                                          vk::CommandPoolCreateFlagBits::eResetCommandBuffer);
+    ctx_.pipelineCache = std::make_shared<core::PipelineCache>(
+        ctx_.device.handle(), core::PipelineCache::defaultCacheFile());
 
     // Determine MSAA sample count supported by the device.
     auto props = ctx_.physical.properties();

@@ -140,6 +140,11 @@ public:
     [[nodiscard]] const FigureStyle& style() const noexcept { return style_; }
 
     void setTitle(std::string t) { style_.title.text = std::move(t); markStale(); }
+    /// matplotlib fig.autofmt_xdate: rotate bottom x tick labels and reserve
+    /// space for date labels when every axes is a grid subplot.
+    void autofmtXDate(float bottom = 0.2f, float rotation = 30.0f,
+                      std::string_view halign = "right",
+                      std::string_view which = "major");
 
     /// matplotlib `fig.suptitle` — figure-level centered title.
     void suptitle(std::string t) { style_.title.text = std::move(t); markStale(); }
