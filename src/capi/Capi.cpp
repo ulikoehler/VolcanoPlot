@@ -228,6 +228,11 @@ bool validPlotArgs(const float* xs, const float* ys, size_t n) {
 
 plot::Color parseColorOr(const char* s, plot::Color fallback) {
     if (!s) return fallback;
+    // mpl 'none'/'None' → transparent.
+    std::string lower(s);
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char ch) { return std::tolower(ch); });
+    if (lower == "none") return plot::Color::transparent();
     return plot::Color::parse(s).value_or(fallback);
 }
 
@@ -924,6 +929,16 @@ vp_result vp_axes_plot_scatter(vp_axes* ax,
     }
 }
 
+// struct_size-versioned style structs: v1 callers pass the size of the
+// struct before the appended v2 fields; v2 callers pass sizeof(current).
+// Anything smaller than the v1 size or larger than the current size is
+// rejected. `v2` is true only when the caller supplied the full v2 size.
+#define VP_STYLE_SIZE_CHECK(style, v1off)                                     \
+    ((style) && ((style)->struct_size < (v1off) ||                            \
+                 (style)->struct_size > sizeof(*(style))))
+#define VP_STYLE_V2(style)                                                    \
+    ((style) && (style)->struct_size >= sizeof(*(style)))
+
 vp_result vp_axes_plot_line_styled(vp_axes* ax,
                                    const float* xs, const float* ys, size_t n,
                                    const vp_line_style* style) {
@@ -931,8 +946,9 @@ vp_result vp_axes_plot_line_styled(vp_axes* ax,
     if (!raw || !validPlotArgs(xs, ys, n) || !finiteArray(xs, n) ||
         !finiteArray(ys, n))
         return VP_ERR_INVALID_ARG;
-    if (style && style->struct_size != sizeof(vp_line_style))
+    if (VP_STYLE_SIZE_CHECK(style, offsetof(vp_line_style, markersize)))
         return VP_ERR_INVALID_ARG;
+    const bool v2 = VP_STYLE_V2(style);
     try {
         plot::Series2D s = makeSeries(xs, ys, n,
             style ? style->color : nullptr,
@@ -940,15 +956,18 @@ vp_result vp_axes_plot_line_styled(vp_axes* ax,
         s.label = style && style->label ? style->label : "";
         s.marker = plot::MarkerStyle::None;
         s.alpha = style ? (style->alpha > 0.0f ? style->alpha : 1.0f) : 1.0f;
-        s.lineWidth = style ? style->linewidth : -1.0f;
+        s.lineWidth = (style && style->linewidth > 0.0f)
+                          ? style->linewidth : -1.0f;
+        if (v2 && style->markersize > 0.0f) s.size = style->markersize;
         if (style && style->linestyle) {
-            if (!strcmp(style->linestyle, "--")) s.lineStyle = plot::LineStyle::Dashed;
-            else if (!strcmp(style->linestyle, "-.")) s.lineStyle = plot::LineStyle::DashDot;
-            else if (!strcmp(style->linestyle, ":")) s.lineStyle = plot::LineStyle::Dotted;
+            if (auto ls = plot::lineStyleFromString(style->linestyle))
+                s.lineStyle = *ls;
             else s.lineStyle = plot::LineStyle::Solid;
         }
         if (style && style->marker) s.setMarker(style->marker);
-        raw->addPlot(std::make_unique<plot::LinePlot>(std::move(s)));
+        auto lp = std::make_unique<plot::LinePlot>(std::move(s));
+        if (v2 && style->clip_on >= 0) lp->clipOn = style->clip_on != 0;
+        raw->addPlot(std::move(lp));
         return VP_OK;
     } catch (const std::exception& e) {
         if (ax && ax->figure && ax->figure->owner)
@@ -964,8 +983,9 @@ vp_result vp_axes_plot_scatter_styled(vp_axes* ax,
     if (!raw || !validPlotArgs(xs, ys, n) || !finiteArray(xs, n) ||
         !finiteArray(ys, n))
         return VP_ERR_INVALID_ARG;
-    if (style && style->struct_size != sizeof(vp_scatter_style))
+    if (VP_STYLE_SIZE_CHECK(style, offsetof(vp_scatter_style, point_colors)))
         return VP_ERR_INVALID_ARG;
+    const bool v2 = VP_STYLE_V2(style);
     try {
         plot::Series2D s = makeSeries(xs, ys, n,
             style ? style->color : nullptr,
@@ -985,7 +1005,20 @@ vp_result vp_axes_plot_scatter_styled(vp_axes* ax,
         }
         if (style && style->edgewidth > 0.0f) s.markerEdgeWidth = style->edgewidth;
         if (style && style->marker) s.setMarker(style->marker);
-        raw->addPlot(std::make_unique<plot::ScatterPlot>(std::move(s)));
+        auto sp = std::make_unique<plot::ScatterPlot>(std::move(s));
+        if (v2) {
+            if (style->point_colors) {
+                sp->colors_.reserve(n);
+                for (size_t i = 0; i < n; ++i) {
+                    const char* pc = style->point_colors[i];
+                    auto c = pc ? plot::Color::parse(pc) : std::nullopt;
+                    if (!c) return VP_ERR_INVALID_ARG;
+                    sp->colors_.push_back(*c);
+                }
+            }
+            if (style->clip_on >= 0) sp->clipOn = style->clip_on != 0;
+        }
+        raw->addPlot(std::move(sp));
         return VP_OK;
     } catch (const std::exception& e) {
         if (ax && ax->figure && ax->figure->owner)
@@ -2014,8 +2047,9 @@ vp_result vp_axes_text(vp_axes* ax, float x, float y,
                        const vp_text_style* style) {
     plot::Axes* raw = axesRaw(ax);
     if (!raw || !text) return VP_ERR_INVALID_ARG;
-    if (style && style->struct_size != sizeof(vp_text_style))
+    if (VP_STYLE_SIZE_CHECK(style, offsetof(vp_text_style, fontfamily)))
         return VP_ERR_INVALID_ARG;
+    const bool v2 = VP_STYLE_V2(style);
     try {
         auto* t = raw->text(x, y, text, parseCoord(coord));
         if (style) {
@@ -2025,6 +2059,29 @@ vp_result vp_axes_text(vp_axes* ax, float x, float y,
             t->halign = parseHAlign(style->ha);
             t->valign = parseVAlign(style->va);
             t->clipOn = style->clip_on != 0;
+            if (v2) {
+                if (style->fontfamily) t->font.family = style->fontfamily;
+                if (style->has_bbox) {
+                    t->hasBbox = true;
+                    t->bboxFaceColor =
+                        parseColorOr(style->bbox_facecolor,
+                                     plot::Color::transparent());
+                    t->bboxEdgeColor =
+                        parseColorOr(style->bbox_edgecolor,
+                                     plot::Color::transparent());
+                    if (style->bbox_linewidth > 0.0f)
+                        t->bboxEdgeWidth = style->bbox_linewidth;
+                    if (style->bbox_boxstyle) {
+                        std::string bs = style->bbox_boxstyle;
+                        if (style->bbox_padding >= 0.0f &&
+                            bs.find("pad") == std::string::npos)
+                            bs += std::format(",pad={:.2f}",
+                                              style->bbox_padding);
+                        if (auto spec = plot::parseBoxStyle(bs))
+                            t->boxStyle = *spec;
+                    }
+                }
+            }
         }
         raw->touch();
         return VP_OK;
@@ -2095,18 +2152,27 @@ vp_result vp_axes_set_legend_options(vp_axes* ax,
                                      const vp_legend_options* options) {
     plot::Axes* raw = axesRaw(ax);
     if (!raw || !options) return VP_ERR_INVALID_ARG;
-    if (options->struct_size != sizeof(vp_legend_options))
+    if (VP_STYLE_SIZE_CHECK(options, offsetof(vp_legend_options, anchor_x)))
         return VP_ERR_INVALID_ARG;
+    const bool v2 = VP_STYLE_V2(options);
     auto& l = raw->legend();
     l.visible = options->visible != 0;
     if (options->location) l.location = options->location;
     if (options->title) l.title = options->title;
     if (options->ncols > 0) l.ncols = options->ncols;
+    if (options->fontsize > 0.0f) l.font.size = options->fontsize;
     if (options->framealpha >= 0.0f) l.frameAlpha = options->framealpha;
     l.frameOn = options->frameon != 0;
     l.reverse = options->reverse != 0;
     if (options->facecolor) l.faceColor = parseColorOr(options->facecolor, l.faceColor);
     if (options->edgecolor) l.edgeColor = parseColorOr(options->edgecolor, l.edgeColor);
+    if (v2) {
+        if (options->anchor_x >= 0.0f) l.anchorX = options->anchor_x;
+        if (options->anchor_y >= 0.0f) l.anchorY = options->anchor_y;
+        if (options->anchor_w >= 0.0f) l.anchorW = options->anchor_w;
+        if (options->anchor_h >= 0.0f) l.anchorH = options->anchor_h;
+        if (options->borderaxespad >= 0.0f) l.borderAxesPad = options->borderaxespad;
+    }
     raw->touch();
     return VP_OK;
 }
@@ -2513,25 +2579,32 @@ vp_result vp_axes_reset_prop_cycle(vp_axes* ax) {
 void vp_artist_destroy(vp_artist* artist) { std::free(artist); }
 
 vp_result vp_struct_validate(size_t supplied_size, size_t type_id) {
-    size_t expected = 0;
+    // Versioned style structs (10–13) accept any size from the v1 layout
+    // (offsetof of the first v2 field) up to the current sizeof.
+    auto inRange = [&](size_t lo, size_t hi) {
+        return supplied_size >= lo && supplied_size <= hi;
+    };
     switch(type_id) {
-        case 1: expected=sizeof(vp_tick_params); break;
-        case 2: expected=sizeof(vp_save_options); break;
-        case 3: expected=sizeof(vp_save_variant); break;
-        case 10: expected=sizeof(vp_line_style); break;
-        case 11: expected=sizeof(vp_scatter_style); break;
-        case 12: expected=sizeof(vp_legend_options); break;
-        case 13: expected=sizeof(vp_text_style); break;
-        case 14: expected=sizeof(vp_patch_style); break;
-        case 15: expected=sizeof(vp_errorbar_style); break;
-        case 16: expected=sizeof(vp_bar_style); break;
-        case 17: expected=sizeof(vp_hist_style); break;
-        case 18: expected=sizeof(vp_stem_style); break;
-        case 19: expected=sizeof(vp_table_style); break;
-        case 20: expected=sizeof(vp_colorbar_style); break;
+        case 1: return supplied_size==sizeof(vp_tick_params) ? VP_OK : VP_ERR_INVALID_ARG;
+        case 2: return supplied_size==sizeof(vp_save_options) ? VP_OK : VP_ERR_INVALID_ARG;
+        case 3: return supplied_size==sizeof(vp_save_variant) ? VP_OK : VP_ERR_INVALID_ARG;
+        case 10: return inRange(offsetof(vp_line_style, markersize),
+                                sizeof(vp_line_style)) ? VP_OK : VP_ERR_INVALID_ARG;
+        case 11: return inRange(offsetof(vp_scatter_style, point_colors),
+                                sizeof(vp_scatter_style)) ? VP_OK : VP_ERR_INVALID_ARG;
+        case 12: return inRange(offsetof(vp_legend_options, anchor_x),
+                                sizeof(vp_legend_options)) ? VP_OK : VP_ERR_INVALID_ARG;
+        case 13: return inRange(offsetof(vp_text_style, fontfamily),
+                                sizeof(vp_text_style)) ? VP_OK : VP_ERR_INVALID_ARG;
+        case 14: return supplied_size==sizeof(vp_patch_style) ? VP_OK : VP_ERR_INVALID_ARG;
+        case 15: return supplied_size==sizeof(vp_errorbar_style) ? VP_OK : VP_ERR_INVALID_ARG;
+        case 16: return supplied_size==sizeof(vp_bar_style) ? VP_OK : VP_ERR_INVALID_ARG;
+        case 17: return supplied_size==sizeof(vp_hist_style) ? VP_OK : VP_ERR_INVALID_ARG;
+        case 18: return supplied_size==sizeof(vp_stem_style) ? VP_OK : VP_ERR_INVALID_ARG;
+        case 19: return supplied_size==sizeof(vp_table_style) ? VP_OK : VP_ERR_INVALID_ARG;
+        case 20: return supplied_size==sizeof(vp_colorbar_style) ? VP_OK : VP_ERR_INVALID_ARG;
         default: return VP_ERR_INVALID_ARG;
     }
-    return supplied_size==expected ? VP_OK : VP_ERR_INVALID_ARG;
 }
 
 // ── Compute kernels ────────────────────────────────────────────────

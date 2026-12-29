@@ -1,0 +1,20 @@
+[package]
+name = "volcanoplot-python"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "PyO3 bindings exposing the VolcanoPlot C ABI as a matplotlib-style `volcanoplot` Python module"
+license = "MIT"
+repository = "https://github.com/ulikoehler/VolcanoPlot"
+build = "build.rs"
+
+[lib]
+name = "volcanoplot_capi"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.23", features = ["abi3-py311", "extension-module"] }
+
+[profile.release]
+lto = true
+codegen-units = 1

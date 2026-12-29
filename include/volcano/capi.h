@@ -98,6 +98,10 @@ typedef struct vp_line_style {
     float alpha;
     const char* linestyle; /* "-", "--", "-.", ":" */
     const char* marker;
+    /* v2 fields — present when struct_size == sizeof(vp_line_style);
+       callers built against v1 pass the smaller size and get defaults. */
+    float markersize;   /* mpl markersize (points); <=0 keeps default */
+    int32_t clip_on;    /* mpl clip_on; <0 keeps default (on) */
 } vp_line_style;
 
 typedef struct vp_scatter_style {
@@ -110,6 +114,11 @@ typedef struct vp_scatter_style {
     float edgewidth;
     float alpha;
     const char* marker;
+    /* v2: per-point explicit colors (mpl c=<list of colors>) — array of
+       n NUL-terminated color strings, parsed like `color`. NULL keeps
+       the uniform series color. */
+    const char* const* point_colors;
+    int32_t clip_on;    /* mpl clip_on; <0 keeps default (on) */
 } vp_scatter_style;
 
 typedef struct vp_legend_options {
@@ -124,6 +133,12 @@ typedef struct vp_legend_options {
     const char* edgecolor;
     int32_t frameon;
     int32_t reverse;
+    /* v2 fields — present when struct_size == sizeof(vp_legend_options). */
+    float anchor_x;     /* bbox_to_anchor x; <0 keeps unset */
+    float anchor_y;     /* bbox_to_anchor y; <0 keeps unset */
+    float anchor_w;     /* 4-tuple width; <0 → full anchor extent */
+    float anchor_h;     /* 4-tuple height; <0 → full anchor extent */
+    float borderaxespad;/* mpl borderaxespad (font-size units); <0 keeps */
 } vp_legend_options;
 
 typedef struct vp_text_style {
@@ -134,6 +149,14 @@ typedef struct vp_text_style {
     const char* ha;
     const char* va;
     int32_t clip_on;
+    /* v2 fields — present when struct_size == sizeof(vp_text_style). */
+    const char* fontfamily;      /* mpl fontfamily; NULL keeps default */
+    int32_t has_bbox;            /* mpl bbox=dict(...) present */
+    const char* bbox_facecolor;  /* NULL/empty → mpl 'facecolor' default */
+    const char* bbox_edgecolor;  /* "none"/NULL → no edge */
+    float bbox_linewidth;        /* mpl bbox lw (px); <=0 default */
+    float bbox_padding;          /* mpl bbox pad; <0 → mpl default */
+    const char* bbox_boxstyle;   /* mpl boxstyle name ("round", ...); NULL → square */
 } vp_text_style;
 
 typedef struct vp_patch_style {
