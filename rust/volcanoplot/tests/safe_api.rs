@@ -133,6 +133,8 @@ fn axes_subplots_styles_and_formatters() {
     ax.set_date_axis(volcanoplot::Axis::X).expect("datetime axis");
     ax.set_date_formatter(volcanoplot::Axis::X, "%Y-%m-%d")
         .expect("date formatter");
+    ax.set_eng_formatter(volcanoplot::Axis::Y, "V", 1)
+        .expect("engineering formatter");
     ax.set_tick_label_rotation(volcanoplot::Axis::X, 30.0, Some("right"))
         .expect("tick rotation");
     ax.set_legend_options(&volcanoplot::LegendOptions {

@@ -497,6 +497,9 @@ impl fmt::Debug for Context {
         }
 
         pub fn set_tick_label_rotation(&self,axis:Axis,degrees:f32,halign:Option<&str>)->Result<()> { let h=optional_cstring(halign,"tick label alignment")?; let rc=unsafe{sys::vp_axes_set_tick_label_rotation(self.ptr,axis.axis_raw(),degrees,h.as_ref().map_or(ptr::null(),|s|s.as_ptr()))}; self.check(rc,"set tick label rotation") }
+        /// Engineering-notation tick formatter with a unit suffix, e.g.
+        /// `set_eng_formatter(Axis::Y, "V", 1)` renders `1.5 kV`-style labels.
+        pub fn set_eng_formatter(&self,axis:Axis,unit_suffix:&str,precision:i32)->Result<()> { let s=crate::ffiutil::cstring(unit_suffix,"unit suffix")?; let rc=unsafe{sys::vp_axes_set_eng_formatter(self.ptr,axis.axis_raw(),s.as_ptr(),precision)}; self.check(rc,"set engineering formatter") }
         pub fn set_tick_label_format(&self,axis:Axis,format:&str)->Result<()> { let s=crate::ffiutil::cstring(format,"tick format")?; let rc=unsafe{sys::vp_axes_set_tick_label_format(self.ptr,axis.axis_raw(),s.as_ptr())}; self.check(rc,"set tick label format") }
         pub fn set_xticks(&self,positions:&[f64])->Result<()> { self.set_ticks(Axis::X,positions,None,0) }
         pub fn set_yticks(&self,positions:&[f64])->Result<()> { self.set_ticks(Axis::Y,positions,None,0) }
