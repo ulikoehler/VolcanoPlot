@@ -329,21 +329,35 @@ void Renderer::drawLegend(render::Cmd& cmd, const plot::Axes& axes,
 
     LocAnchor la = parseLegendLoc(lg.location);
     if (lg.location == "best" || lg.location == "0") {
-        // matplotlib loc='best': evaluate the inside-corner candidates
-        // and pick the one where the legend box overlaps the least data.
-        // Candidate order matches mpl's search order.
-        const LocAnchor cands[4] = {
-            {1, 1, 1, 1},  // upper right
-            {0, 1, 0, 1},  // upper left
-            {0, 0, 0, 0},  // lower left
-            {1, 0, 1, 0},  // lower right
+        // matplotlib loc='best': evaluate the anchored candidates in
+        // mpl's legend-code order and pick the one where the legend box
+        // overlaps the least data.
+        const LocAnchor cands[10] = {
+            {1, 1, 1, 1},              // upper right
+            {0, 1, 0, 1},              // upper left
+            {0, 0, 0, 0},              // lower left
+            {1, 0, 1, 0},              // lower right
+            {1, 0.5f, 1, 0.5f},        // right
+            {0, 0.5f, 0, 0.5f},        // center left
+            {1, 0.5f, 1, 0.5f},        // center right
+            {0.5f, 0, 0.5f, 0},        // lower center
+            {0.5f, 1, 0.5f, 1},        // upper center
+            {0.5f, 0.5f, 0.5f, 0.5f},  // center
         };
         const float fw = boxW / std::max(float(rect.width), 1.0f);
         const float fh = boxH / std::max(float(rect.height), 1.0f);
+        const float padX = lg.borderAxesPad * fontPx /
+                           std::max(float(rect.width), 1.0f);
+        const float padY = lg.borderAxesPad * fontPx /
+                           std::max(float(rect.height), 1.0f);
         float bestScore = std::numeric_limits<float>::infinity();
         for (const auto& c : cands) {
-            float fx0 = c.fx > 0.5f ? 1.0f - fw : 0.0f;
-            float fy0 = c.fy > 0.5f ? 1.0f - fh : 0.0f;
+            float fx0 = c.fx - c.bx * fw;
+            float fy0 = c.fy - c.by * fh;
+            if (c.bx < 0.5f) fx0 += padX;
+            else if (c.bx > 0.5f) fx0 -= padX;
+            if (c.by < 0.5f) fy0 += padY;
+            else if (c.by > 0.5f) fy0 -= padY;
             auto d0 = axes.fractionToData({fx0, fy0});
             auto d1 = axes.fractionToData({fx0 + fw, fy0 + fh});
             plot::Range xr{std::min(d0.x, d1.x), std::max(d0.x, d1.x)};
@@ -352,6 +366,7 @@ void Renderer::drawLegend(render::Cmd& cmd, const plot::Axes& axes,
             for (const auto& plot : axes.plots())
                 score += plot->occupancy(xr, yr);
             if (score < bestScore) { bestScore = score; la = c; }
+            if (score == 0.0f) break;
         }
     }
 

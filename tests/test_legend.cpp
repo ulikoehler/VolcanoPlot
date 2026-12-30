@@ -80,6 +80,35 @@ TEST(AxesLegend, ConvenienceEnablesAndConfigures) {
     EXPECT_EQ(axes.style().legend.location, "upper left");
 }
 
+TEST(AxesLegend, BestCanChooseLowerCenter) {
+    LFig lf(256);
+    Series2D s;
+    s.label = "x";
+    s.color = Color::red();
+    // Occupy every corner and both vertical-center edges while leaving the
+    // lower-center legend candidate empty. matplotlib considers all anchored
+    // loc candidates for loc="best", not just the four corners.
+    s.points = {
+        {0.05f, 0.05f}, {0.95f, 0.05f},
+        {0.05f, 0.50f}, {0.95f, 0.50f},
+        {0.05f, 0.95f}, {0.95f, 0.95f},
+    };
+    lf.axes->addPlot(std::make_unique<ScatterPlot>(std::move(s)));
+    lf.axes->legend().location = "best";
+    lf.render();
+
+    const auto box = lf.axes->legendBox();
+    ASSERT_GT(box.width, 0u);
+    const auto rect = lf.axes->rect;
+    const float legendCx = box.x + box.width / 2.0f;
+    const float axesCx = rect.x + rect.width / 2.0f;
+    const float axesCy = rect.y + rect.height / 2.0f;
+    EXPECT_NEAR(legendCx, axesCx, rect.width * 0.12f)
+        << "loc=best should use the empty lower-center candidate";
+    EXPECT_GT(box.y + box.height / 2.0f, axesCy)
+        << "the selected legend should be in the lower half";
+}
+
 // ─── loc positions ─────────────────────────────────────────────────────────
 
 TEST(LegendLoc, UpperLeft) {
